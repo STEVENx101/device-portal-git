@@ -138,19 +138,36 @@ public class MobileAppDashboardService {
                 """;
         Map<String, Object> userRow = mobileAppJdbc().queryForMap(userSql, params);
 
-        // 4. Total & Active Savings Accounts Opened from savings_account (>= 2026-06-01)
+        // 4. Savings Accounts Opened from user_bank_account joined with app_user (type = 'OWN' & is_ekyc_verified = 1)
         String savingsSql = """
                 SELECT
-                    SUM(CASE WHEN LOWER(COALESCE(status, '')) = 'success' THEN 1 ELSE 0 END) AS total_savings,
-                    SUM(CASE WHEN LOWER(COALESCE(status, '')) = 'success'
-                              AND DATE(created_date_time) <= :prevCutoff THEN 1 ELSE 0 END) AS prev_savings,
-                    SUM(CASE WHEN LOWER(COALESCE(status, '')) = 'success'
-                              AND LOWER(COALESCE(acc_status, '')) = 'active' THEN 1 ELSE 0 END) AS active_savings
-                FROM savings_account
-                WHERE DATE(created_date_time) >= :fromDate
-                  AND DATE(created_date_time) <= :toDate
+                    COUNT(*) AS total_savings,
+                    SUM(CASE WHEN DATE(COALESCE(uba.activated_at, uba.created_date_time)) <= :prevCutoff THEN 1 ELSE 0 END) AS prev_savings,
+                    SUM(CASE WHEN UPPER(COALESCE(uba.status, '')) = 'ACTIVE' THEN 1 ELSE 0 END) AS active_savings
+                FROM user_bank_account uba
+                JOIN app_user au ON au.nic = uba.nic
+                WHERE uba.type = 'OWN'
+                  AND au.is_ekyc_verified = 1
+                  AND DATE(COALESCE(uba.activated_at, uba.created_date_time)) >= :fromDate
+                  AND DATE(COALESCE(uba.activated_at, uba.created_date_time)) <= :toDate
                 """;
         Map<String, Object> savingsRow = mobileAppJdbc().queryForMap(savingsSql, params);
+
+        // 4b. eKYC Submission Status counts from ekyccustomer_profile (APPROVED / PENDING / REJECTED)
+        String ekycSql = """
+                SELECT
+                    SUM(CASE WHEN submission_status = 'APPROVED' THEN 1 ELSE 0 END) AS ekyc_approved,
+                    SUM(CASE WHEN submission_status = 'PENDING' THEN 1 ELSE 0 END) AS ekyc_pending,
+                    SUM(CASE WHEN submission_status = 'REJECTED' THEN 1 ELSE 0 END) AS ekyc_rejected,
+                    SUM(CASE WHEN submission_status IN ('APPROVED', 'PENDING', 'REJECTED') THEN 1 ELSE 0 END) AS ekyc_total,
+                    SUM(CASE WHEN submission_status IN ('APPROVED', 'PENDING', 'REJECTED')
+                              AND DATE(COALESCE(submitted_at, form_saved_at, otp_sent_at)) <= :prevCutoff THEN 1 ELSE 0 END) AS prev_ekyc_total
+                FROM ekyccustomer_profile
+                WHERE submission_status IN ('APPROVED', 'PENDING', 'REJECTED')
+                  AND DATE(COALESCE(submitted_at, form_saved_at, otp_sent_at)) >= :fromDate
+                  AND DATE(COALESCE(submitted_at, form_saved_at, otp_sent_at)) <= :toDate
+                """;
+        Map<String, Object> ekycRow = mobileAppJdbc().queryForMap(ekycSql, params);
 
         Map<String, Object> customerInfo = new LinkedHashMap<>();
         customerInfo.put("totalInitiated", toLong(deviceRow.get("total_initiated")));
@@ -165,6 +182,12 @@ public class MobileAppDashboardService {
         customerInfo.put("totalSavings", toLong(savingsRow.get("total_savings")));
         customerInfo.put("prevSavings", toLong(savingsRow.get("prev_savings")));
         customerInfo.put("activeSavings", toLong(savingsRow.get("active_savings")));
+
+        customerInfo.put("ekycTotal", toLong(ekycRow.get("ekyc_total")));
+        customerInfo.put("prevEkycTotal", toLong(ekycRow.get("prev_ekyc_total")));
+        customerInfo.put("ekycApproved", toLong(ekycRow.get("ekyc_approved")));
+        customerInfo.put("ekycPending", toLong(ekycRow.get("ekyc_pending")));
+        customerInfo.put("ekycRejected", toLong(ekycRow.get("ekyc_rejected")));
 
         result.put("customerInfo", customerInfo);
 

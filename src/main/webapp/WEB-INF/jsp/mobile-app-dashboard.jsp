@@ -150,23 +150,35 @@
             padding: 2px 4px 12px 2px;
         }
 
-        /* 7 Small KPI Cards in One Row */
+        /* 8 Compact KPI Cards (4x2 balanced grid) */
         .ma-kpi-row {
             display: grid;
-            grid-template-columns: repeat(7, minmax(0, 1fr));
+            grid-template-columns: repeat(4, minmax(0, 1fr));
             gap: 0.65rem;
             flex: 0 0 auto;
-        }
-        @media (max-width: 1280px) {
-            .ma-kpi-row {
-                grid-template-columns: repeat(4, minmax(0, 1fr));
-            }
         }
         @media (max-width: 768px) {
             .ma-kpi-row {
                 grid-template-columns: repeat(2, minmax(0, 1fr));
             }
         }
+        .ma-ekyc-pills {
+            display: flex;
+            align-items: center;
+            gap: 0.35rem;
+            flex-wrap: wrap;
+        }
+        .ma-ekyc-pill {
+            font-size: 0.65rem;
+            font-weight: 700;
+            padding: 2px 7px;
+            border-radius: 999px;
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+        }
+        .ma-ekyc-approved { background: #DCFCE7; color: #166534; }
+        .ma-ekyc-pending { background: #FEF3C7; color: #92400E; }
+        .ma-ekyc-rejected { background: #FEE2E2; color: #991B1B; }
 
         .ma-kpi-card {
             background: var(--ma-surface);
@@ -564,6 +576,21 @@
                         </div>
                     </div>
 
+                    <div class="ma-kpi-card" style="--accent-color: #0ea5e9;">
+                        <div class="d-flex align-items-center justify-content-between gap-1 mb-1">
+                            <div class="ma-kpi-label mb-0">eKYC Status</div>
+                            <span id="kpiEkycDelta" class="ma-delta ma-delta-flat">-</span>
+                        </div>
+                        <div class="ma-kpi-value num-mono" id="kpiEkycTotal">-</div>
+                        <div class="ma-kpi-meta">
+                            <div class="ma-ekyc-pills">
+                                <span class="ma-ekyc-pill ma-ekyc-approved" id="kpiEkycApproved" title="Approved">Apr: -</span>
+                                <span class="ma-ekyc-pill ma-ekyc-pending" id="kpiEkycPending" title="Pending">Pnd: -</span>
+                                <span class="ma-ekyc-pill ma-ekyc-rejected" id="kpiEkycRejected" title="Rejected">Rej: -</span>
+                            </div>
+                        </div>
+                    </div>
+
                     <div class="ma-kpi-card" style="--accent-color: #8b5cf6;">
                         <div class="ma-kpi-label">Successful Txns</div>
                         <div class="ma-kpi-value num-mono" id="kpiTxnCount">-</div>
@@ -827,6 +854,12 @@
                 $('#kpiSavingsActivePill').text('Act: ' + fmtInt(c.activeSavings)).attr('title', 'Active Savings Accounts: ' + fmtInt(c.activeSavings));
                 $('#kpiSavingsPrev').text(shortPrev + fmtInt(c.prevSavings)).attr('title', 'Previous cutoff: ' + data.prevCutoffDate);
                 renderTotalDeltaBadge('kpiSavingsDelta', c.totalSavings, c.prevSavings, false);
+
+                $('#kpiEkycTotal').text(fmtInt(c.ekycTotal)).attr('title', 'Previous cutoff (' + data.prevCutoffDate + '): ' + fmtInt(c.prevEkycTotal));
+                renderTotalDeltaBadge('kpiEkycDelta', c.ekycTotal, c.prevEkycTotal, false);
+                $('#kpiEkycApproved').text('Apr: ' + fmtInt(c.ekycApproved)).attr('title', 'Approved: ' + fmtInt(c.ekycApproved));
+                $('#kpiEkycPending').text('Pnd: ' + fmtInt(c.ekycPending)).attr('title', 'Pending: ' + fmtInt(c.ekycPending));
+                $('#kpiEkycRejected').text('Rej: ' + fmtInt(c.ekycRejected)).attr('title', 'Rejected: ' + fmtInt(c.ekycRejected));
 
                 const t = data.transactionInfo || {};
                 $('#kpiTxnCount').text(fmtInt(t.totalSuccessCount));
