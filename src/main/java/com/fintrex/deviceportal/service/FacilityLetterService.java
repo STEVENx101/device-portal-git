@@ -270,15 +270,19 @@ public class FacilityLetterService {
 
     public List<Map<String, Object>> searchProducts(String category, String query) {
         String sql = """
-                SELECT COALESCE(NULLIF(TRIM(product_code), ''), CAST(code_val AS CHAR)) AS `value`,
+                SELECT COALESCE(CAST(code_val AS CHAR), product_code) AS `value`,
                        product_name AS `text`
                 FROM cbs.product
-                WHERE (:q = '' OR product_name LIKE :qLike OR product_code LIKE :qLike)
-                ORDER BY product_name ASC
+                WHERE is_active = 1
+                  AND ((:category = '' AND UPPER(product_code) IN ('2W', '3W', '4W'))
+                       OR UPPER(product_code) = UPPER(:category))
+                  AND (:q = '' OR product_name LIKE :qLike OR product_code LIKE :qLike)
+                ORDER BY COALESCE(display_order, 9999) ASC, product_name ASC
                 LIMIT 200
                 """;
         String q = query == null ? "" : query.trim();
         MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("category", category == null ? "" : category.trim())
                 .addValue("q", q)
                 .addValue("qLike", "%" + q + "%");
         return primaryNamedJdbc.queryForList(sql, params);
