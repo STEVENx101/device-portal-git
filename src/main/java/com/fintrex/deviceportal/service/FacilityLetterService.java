@@ -2,7 +2,6 @@ package com.fintrex.deviceportal.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fintrex.deviceportal.config.CmsDataSourceConfig;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,11 +15,14 @@ import org.springframework.stereotype.Service;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.text.DecimalFormat;
 import java.text.NumberFormat;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 
 @Service
@@ -64,28 +66,17 @@ public class FacilityLetterService {
     @Value("${letters.templates-dir:${catalina.base:.}/letters}")
     private String templatesDirConfig;
 
-    @Value("${letters.cms-schema:cms}")
-    private String cmsSchema;
-
     private final JdbcTemplate primaryJdbc;
     private final NamedParameterJdbcTemplate primaryNamedJdbc;
-    private final CmsDataSourceConfig cmsDataSourceConfig;
     private final LetterDocumentEngine documentEngine;
 
     public FacilityLetterService(
             JdbcTemplate primaryJdbc,
             NamedParameterJdbcTemplate primaryNamedJdbc,
-            CmsDataSourceConfig cmsDataSourceConfig,
             LetterDocumentEngine documentEngine) {
         this.primaryJdbc = primaryJdbc;
         this.primaryNamedJdbc = primaryNamedJdbc;
-        this.cmsDataSourceConfig = cmsDataSourceConfig;
         this.documentEngine = documentEngine;
-    }
-
-    private String cms(String table) {
-        String schema = (cmsSchema == null || cmsSchema.isBlank()) ? "cms" : cmsSchema.trim();
-        return schema + "." + table;
     }
 
     @PostConstruct
@@ -93,29 +84,6 @@ public class FacilityLetterService {
         ensureTemplatesDirectoryAndSyncDefaults();
         ensureDatabaseTablesAndSeed();
         ensureScreenRegistered();
-        resolveCmsSchema();
-    }
-
-    private void resolveCmsSchema() {
-        try {
-            String configured = (cmsSchema == null || cmsSchema.isBlank()) ? "cms" : cmsSchema.trim();
-            Integer exists = primaryJdbc.queryForObject(
-                    "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'lease'",
-                    Integer.class, configured);
-            if (exists != null && exists > 0) {
-                this.cmsSchema = configured;
-                return;
-            }
-            List<String> matches = primaryJdbc.queryForList(
-                    "SELECT TABLE_SCHEMA FROM information_schema.TABLES WHERE TABLE_NAME = 'lease' LIMIT 1",
-                    String.class);
-            if (!matches.isEmpty()) {
-                this.cmsSchema = matches.get(0);
-                log.info("Auto-detected CMS schema on primary DB: '{}'", this.cmsSchema);
-            }
-        } catch (Exception e) {
-            log.warn("Could not auto-detect CMS schema (using '{}'): {}", cmsSchema, e.getMessage());
-        }
     }
 
     public Path getTemplatesDirectory() {
@@ -162,6 +130,75 @@ public class FacilityLetterService {
                     """);
 
             primaryJdbc.execute("""
+                    CREATE TABLE IF NOT EXISTS cbs.facility_letter_data (
+                        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                        product_category VARCHAR(20) NOT NULL DEFAULT '2W',
+                        product_id VARCHAR(60) NOT NULL,
+                        product_name VARCHAR(150) NOT NULL,
+                        lease_code VARCHAR(80) NOT NULL,
+                        agreement_no VARCHAR(100) DEFAULT NULL,
+                        application_no VARCHAR(100) DEFAULT NULL,
+                        status VARCHAR(50) NOT NULL DEFAULT 'ACTIVE',
+
+                        customer_short_name VARCHAR(200) DEFAULT NULL,
+                        customer_full_name VARCHAR(255) DEFAULT NULL,
+                        customer_nic VARCHAR(30) DEFAULT NULL,
+                        customer_address TEXT DEFAULT NULL,
+                        customer_address_l1 VARCHAR(200) DEFAULT NULL,
+                        customer_address_l2 VARCHAR(200) DEFAULT NULL,
+                        customer_address_l3 VARCHAR(150) DEFAULT NULL,
+
+                        co_borrower_short_name VARCHAR(200) DEFAULT NULL,
+                        co_borrower_full_name VARCHAR(255) DEFAULT NULL,
+                        co_borrower_nic VARCHAR(30) DEFAULT NULL,
+                        co_borrower_address TEXT DEFAULT NULL,
+                        co_borrower_address_l1 VARCHAR(200) DEFAULT NULL,
+                        co_borrower_address_l2 VARCHAR(200) DEFAULT NULL,
+                        co_borrower_address_l3 VARCHAR(150) DEFAULT NULL,
+
+                        registration_no VARCHAR(60) DEFAULT NULL,
+                        chassis_no VARCHAR(100) DEFAULT NULL,
+                        engine_no VARCHAR(100) DEFAULT NULL,
+                        asset_make VARCHAR(100) DEFAULT NULL,
+                        asset_model VARCHAR(100) DEFAULT NULL,
+                        make_model VARCHAR(200) DEFAULT NULL,
+                        yom VARCHAR(20) DEFAULT NULL,
+
+                        vendor_name VARCHAR(200) DEFAULT NULL,
+                        vendor_nic VARCHAR(30) DEFAULT NULL,
+                        vendor_address TEXT DEFAULT NULL,
+
+                        facility_amount DECIMAL(18,2) DEFAULT NULL,
+                        tenor INT DEFAULT NULL,
+                        interest_rate DECIMAL(8,4) DEFAULT NULL,
+                        total_upfront_charges DECIMAL(18,2) DEFAULT NULL,
+                        facility_activation_date DATE DEFAULT NULL,
+                        rental_start_date DATE DEFAULT NULL,
+                        rental_end_date DATE DEFAULT NULL,
+                        payment_schedule_text TEXT DEFAULT NULL,
+
+                        insurance_company VARCHAR(200) DEFAULT NULL,
+                        insurance_policy_no VARCHAR(100) DEFAULT NULL,
+
+                        guarantor1_name VARCHAR(200) DEFAULT NULL,
+                        guarantor1_nic VARCHAR(30) DEFAULT NULL,
+                        guarantor1_address TEXT DEFAULT NULL,
+                        guarantor2_name VARCHAR(200) DEFAULT NULL,
+                        guarantor2_nic VARCHAR(30) DEFAULT NULL,
+                        guarantor2_address TEXT DEFAULT NULL,
+                        guarantor3_name VARCHAR(200) DEFAULT NULL,
+                        guarantor3_nic VARCHAR(30) DEFAULT NULL,
+                        guarantor3_address TEXT DEFAULT NULL,
+
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                        KEY idx_fld_cat_prod (product_category, product_id),
+                        KEY idx_fld_lease_code (lease_code),
+                        KEY idx_fld_agreement_no (agreement_no)
+                    )
+                    """);
+
+            primaryJdbc.execute("""
                     CREATE TABLE IF NOT EXISTS device_portal.letter_print_log (
                         id BIGINT AUTO_INCREMENT PRIMARY KEY,
                         product_category VARCHAR(30),
@@ -186,7 +223,7 @@ public class FacilityLetterService {
                         """, seed.displayName(), seed.fileName(), seed.category(), seed.fontSize());
             }
         } catch (Exception e) {
-            log.warn("Unable to initialize letter_template / letter_print_log tables: {}", e.getMessage());
+            log.warn("Unable to initialize facility letter tables: {}", e.getMessage());
         }
     }
 
@@ -232,11 +269,14 @@ public class FacilityLetterService {
     }
 
     public List<Map<String, Object>> searchProducts(String category, String query) {
-        String sql = "SELECT `id` AS `value`, `description` AS `text` FROM " + cms("`product`") + " " +
-                "WHERE `status` LIKE '%active%' " +
-                "  AND (:category = '' OR `sub_product` = :category) " +
-                "  AND (:q = '' OR `description` LIKE :qLike) " +
-                "ORDER BY `description` ASC LIMIT 100";
+        String sql = """
+                SELECT DISTINCT product_id AS `value`, product_name AS `text`
+                FROM cbs.facility_letter_data
+                WHERE (:category = '' OR UPPER(product_category) = UPPER(:category))
+                  AND (:q = '' OR product_name LIKE :qLike OR product_id LIKE :qLike)
+                ORDER BY product_name ASC
+                LIMIT 100
+                """;
         String q = query == null ? "" : query.trim();
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue("category", category == null ? "" : category.trim())
@@ -247,24 +287,22 @@ public class FacilityLetterService {
 
     public List<Map<String, Object>> searchLeases(String productId, String productName, String query) {
         String q = query == null ? "" : query.trim();
+        String sql = """
+                SELECT id AS `value`,
+                       CONCAT(COALESCE(NULLIF(agreement_no, ''), lease_code),
+                              CASE WHEN COALESCE(customer_short_name, customer_full_name, '') <> ''
+                                   THEN CONCAT(' — ', COALESCE(customer_short_name, customer_full_name))
+                                   ELSE '' END) AS `text`
+                FROM cbs.facility_letter_data
+                WHERE product_id = :product
+                  AND (:q = '' OR lease_code LIKE :qLike OR agreement_no LIKE :qLike OR customer_full_name LIKE :qLike)
+                ORDER BY id DESC
+                LIMIT 100
+                """;
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue("product", productId == null ? "" : productId.trim())
                 .addValue("q", q)
                 .addValue("qLike", "%" + q + "%");
-
-        if ("Cash Backed Loan".equalsIgnoreCase(productName != null ? productName.trim() : "")) {
-            String sql = "SELECT `id` AS `value`, `code` AS `text` FROM " + cms("`cashback`") + " " +
-                    "WHERE `status` IN ('active', 'Credit Approval') " +
-                    "  AND (:q = '' OR `code` LIKE :qLike) " +
-                    "ORDER BY `code` DESC LIMIT 100";
-            return primaryNamedJdbc.queryForList(sql, params);
-        }
-
-        String sql = "SELECT `id` AS `value`, `code` AS `text` FROM " + cms("`lease`") + " " +
-                "WHERE `product` = :product " +
-                "  AND `status` IN ('Pending Verification', 'active', 'Document Pending') " +
-                "  AND (:q = '' OR `code` LIKE :qLike OR `finance_no` LIKE :qLike) " +
-                "ORDER BY `code` DESC LIMIT 100";
         return primaryNamedJdbc.queryForList(sql, params);
     }
 
@@ -309,7 +347,7 @@ public class FacilityLetterService {
         LetterDocumentEngine.RenderMode mode = LetterDocumentEngine.RenderMode.fromString(letterType);
         boolean isDocFormatBlank = (leaseId == null || leaseId.isBlank()) && mode == LetterDocumentEngine.RenderMode.DOC_FORMAT;
 
-        Map<String, String> placeholders = new HashMap<>();
+        Map<String, String> placeholders;
         String cusFullName = "Document Template";
         String agreementNo = "-";
 
@@ -336,7 +374,6 @@ public class FacilityLetterService {
                 ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                 : "application/pdf";
 
-        // Audit log in device_portal
         try {
             primaryJdbc.update("""
                     INSERT INTO device_portal.letter_print_log
@@ -356,197 +393,123 @@ public class FacilityLetterService {
     private record PlaceholderResult(Map<String, String> placeholders, String cusFullName, String agreementNo) {}
 
     private PlaceholderResult loadLeasePlaceholders(String leaseId, String letterDisplayName) {
-        MapSqlParameterSource params = new MapSqlParameterSource().addValue("leaseId", leaseId);
-        String s = (cmsSchema == null || cmsSchema.isBlank()) ? "cms" : cmsSchema.trim();
+        MapSqlParameterSource params = new MapSqlParameterSource().addValue("id", leaseId);
+        List<Map<String, Object>> rows = primaryNamedJdbc.queryForList(
+                "SELECT * FROM cbs.facility_letter_data WHERE id = :id LIMIT 1", params);
 
-        String qr = ("""
-                SELECT
-                    IFNULL((SELECT IFNULL(INITIALS, FULL_NAME) FROM __S__.customer WHERE CUSTOMER_CODE = l.customer), '') AS cusName,
-                    IFNULL((SELECT IFNULL(FULL_NAME, '') FROM __S__.customer WHERE CUSTOMER_CODE = l.customer), '') AS cusFullName,
-                    IFNULL((SELECT CONCAT(IFNULL(R_ADDRESS_L1, ''), ' ', IFNULL(R_ADDRESS_L2, ''), ' ', IFNULL(R_ADDRESS_L3, ''), ' ',
-                                          IFNULL((SELECT name_en FROM __S__.geo_cities WHERE id = RESIDENTIAL_CITY), ''))
-                            FROM __S__.customer WHERE CUSTOMER_CODE = l.customer), '') AS addres,
-                    IFNULL((SELECT IFNULL(RPAD(LEFT(COALESCE(NIC_BR, ''), 13), 13, ' '), '') FROM __S__.customer WHERE CUSTOMER_CODE = l.customer), '') AS cus_nic,
-                    IFNULL((SELECT IFNULL(registration_no, IFNULL(chassis_no, '')) FROM __S__.asset WHERE id = (SELECT asset FROM __S__.lease_assets WHERE lease = l.id LIMIT 1)), '') AS vehiNo,
-                    IFNULL((SELECT IFNULL(chassis_no, '') FROM __S__.asset WHERE id = (SELECT asset FROM __S__.lease_assets WHERE lease = l.id LIMIT 1)), '') AS chasisNo,
-                    IFNULL((SELECT IFNULL(name, '') FROM __S__.vendor WHERE id = (SELECT vendor FROM __S__.lease_assets WHERE lease = l.id LIMIT 1)), '') AS vendorName,
-                    IFNULL(CONCAT((SELECT IFNULL(address, '') FROM __S__.vendor WHERE id = (SELECT vendor FROM __S__.lease_assets WHERE lease = l.id LIMIT 1)), ' ',
-                                  IFNULL((SELECT name_en FROM __S__.geo_cities WHERE id = (SELECT IFNULL(city, '') FROM __S__.vendor WHERE id = (SELECT vendor FROM __S__.lease_assets WHERE lease = l.id LIMIT 1))), '')), '') AS vendorAddress,
-                    IFNULL((SELECT CONCAT((SELECT name FROM __S__.asset_make WHERE id = make), ' ', IFNULL((SELECT name FROM __S__.asset_model WHERE id = model), '-'))
-                            FROM __S__.asset WHERE id = (SELECT asset FROM __S__.lease_assets WHERE lease = l.id LIMIT 1)), '') AS makeModel,
-                    IFNULL((SELECT IFNULL(engine_no, '') FROM __S__.asset WHERE id = (SELECT asset FROM __S__.lease_assets WHERE lease = l.id LIMIT 1)), '') AS engineNo,
-                    IFNULL((SELECT IFNULL(yom, '') FROM __S__.asset WHERE id = (SELECT asset FROM __S__.lease_assets WHERE lease = l.id LIMIT 1)), '') AS yom,
-                    IFNULL(FORMAT(l.finance_amount, 2), '') AS facilityAmount,
-                    IFNULL((SELECT IFNULL(nic, '') FROM __S__.vendor WHERE id = (SELECT vendor FROM __S__.lease_assets WHERE lease = l.id LIMIT 1)), '') AS vendorNic,
-                    IFNULL(l.finance_no, '') AS agreementNo,
-                    IFNULL((SELECT IFNULL(DATE(date), '') FROM __S__.lease_recommendation WHERE lease = l.id AND action = 'activated' ORDER BY date DESC LIMIT 1), '') AS facilityActivationDate,
-                    IFNULL((SELECT CONCAT(
-                            DAY(IFNULL(DATE(date), '')),
-                            CASE
-                                WHEN DAY(IFNULL(DATE(date), '')) IN (1, 21, 31) THEN 'st'
-                                WHEN DAY(IFNULL(DATE(date), '')) IN (2, 22) THEN 'nd'
-                                WHEN DAY(IFNULL(DATE(date), '')) IN (3, 23) THEN 'rd'
-                                ELSE 'th'
-                            END,
-                            ' Day Of ',
-                            DATE_FORMAT(IFNULL(DATE(date), ''), '%M %Y'))
-                            FROM __S__.lease_recommendation WHERE lease = l.id AND action = 'activated' ORDER BY date DESC LIMIT 1), '') AS facilityActivateDateWord,
-                    IFNULL(l.tenor, '') AS tenor,
-                    IFNULL(l.interest_rate, '') AS interestRate,
-                    IFNULL((SELECT FORMAT(SUM(charge_amount), 2) FROM __S__.lease_charges WHERE lease = l.id AND method = 'Upfront'), '') AS totalUpfrontCharges,
-                    IFNULL(l.appNo, '') AS applicationNo,
-                    IFNULL((WITH payment_data AS (
-                                SELECT net, MIN(installment) AS min_installment, MAX(installment) AS max_installment
-                                FROM __S__.lease, JSON_TABLE(payment_schedule, '$[*]' COLUMNS (installment INT PATH '$.installment', net INT PATH '$.net')) AS jt
-                                WHERE id = :leaseId
-                                GROUP BY net
-                            )
-                            SELECT JSON_ARRAYAGG(JSON_OBJECT('nbr',
-                                CASE WHEN min_installment = max_installment THEN CAST(min_installment AS CHAR)
-                                     ELSE CONCAT(min_installment, ' - ', max_installment) END,
-                                'net', net))
-                            FROM payment_data), '') AS installmentJson,
-                    IFNULL((SELECT IFNULL(registration_no, '') FROM __S__.asset WHERE id = (SELECT asset FROM __S__.lease_assets WHERE lease = l.id LIMIT 1)), '') AS vehiNoOnly,
-                    IFNULL((SELECT c.INITIALS FROM __S__.lease_co_borrowers cb LEFT JOIN __S__.customer c ON cb.co_borrower = c.CUSTOMER_CODE WHERE cb.lease = l.id LIMIT 1), '') AS name2,
-                    IFNULL((SELECT CONCAT(IFNULL(c.R_ADDRESS_L1, ''), ' ', IFNULL(c.R_ADDRESS_L2, ''), ' ', IFNULL(c.R_ADDRESS_L3, ''), ' ',
-                                          IFNULL((SELECT name_en FROM __S__.geo_cities WHERE id = c.RESIDENTIAL_CITY), ''))
-                            FROM __S__.lease_co_borrowers cb LEFT JOIN __S__.customer c ON cb.co_borrower = c.CUSTOMER_CODE WHERE cb.lease = l.id LIMIT 1), '') AS adrs2,
-                    IFNULL((SELECT RPAD(LEFT(COALESCE(c.NIC_BR, ''), 13), 13, ' ')
-                            FROM __S__.lease_co_borrowers cb LEFT JOIN __S__.customer c ON cb.co_borrower = c.CUSTOMER_CODE WHERE cb.lease = l.id LIMIT 1), '') AS nic2,
-                    IFNULL((SELECT c.FULL_NAME FROM __S__.lease_co_borrowers cb LEFT JOIN __S__.customer c ON cb.co_borrower = c.CUSTOMER_CODE WHERE cb.lease = l.id LIMIT 1), '') AS coFullname,
-                    IFNULL((SELECT (SELECT name FROM __S__.payee WHERE id = insurance_company) FROM __S__.asset_insurance WHERE finance_no = l.finance_no LIMIT 1), '') AS insuName,
-                    IFNULL((SELECT policy_no FROM __S__.asset_insurance WHERE finance_no = l.finance_no LIMIT 1), '') AS insupolicyno,
-                    IFNULL((SELECT (SELECT name FROM __S__.asset_make WHERE id = make) FROM __S__.asset WHERE id = (SELECT asset FROM __S__.lease_assets WHERE lease = l.id LIMIT 1)), '') AS make,
-                    IFNULL((SELECT IFNULL((SELECT name FROM __S__.asset_model WHERE id = model), '-') FROM __S__.asset WHERE id = (SELECT asset FROM __S__.lease_assets WHERE lease = l.id LIMIT 1)), '') AS model,
-                    IFNULL((SELECT IFNULL(R_ADDRESS_L1, '') FROM __S__.customer WHERE CUSTOMER_CODE = l.customer), '') AS cusL1,
-                    IFNULL((SELECT CONCAT(IFNULL(R_ADDRESS_L2, ''), ' ', IFNULL(R_ADDRESS_L3, '')) FROM __S__.customer WHERE CUSTOMER_CODE = l.customer), '') AS cusL2,
-                    IFNULL((SELECT IFNULL((SELECT name_en FROM __S__.geo_cities WHERE id = RESIDENTIAL_CITY), '') FROM __S__.customer WHERE CUSTOMER_CODE = l.customer), '') AS cusL3,
-                    IFNULL((SELECT IFNULL(c.R_ADDRESS_L1, '') FROM __S__.lease_co_borrowers cb LEFT JOIN __S__.customer c ON cb.co_borrower = c.CUSTOMER_CODE WHERE cb.lease = l.id LIMIT 1), '') AS coL1,
-                    IFNULL((SELECT CONCAT(IFNULL(c.R_ADDRESS_L2, ''), ' ', IFNULL(c.R_ADDRESS_L3, '')) FROM __S__.lease_co_borrowers cb LEFT JOIN __S__.customer c ON cb.co_borrower = c.CUSTOMER_CODE WHERE cb.lease = l.id LIMIT 1), '') AS coL2,
-                    IFNULL((SELECT IFNULL((SELECT name_en FROM __S__.geo_cities WHERE id = c.RESIDENTIAL_CITY), '') FROM __S__.lease_co_borrowers cb LEFT JOIN __S__.customer c ON cb.co_borrower = c.CUSTOMER_CODE WHERE cb.lease = l.id LIMIT 1), '') AS coL3
-                FROM __S__.lease l
-                WHERE l.id = :leaseId
-                """).replace("__S__", s);
-
-        List<Map<String, Object>> rows = primaryNamedJdbc.queryForList(qr, params);
         if (rows.isEmpty()) {
-            throw new IllegalArgumentException("No lease record found for ID: " + leaseId);
+            throw new IllegalArgumentException("No facility record found in cbs.facility_letter_data for ID: " + leaseId);
         }
         Map<String, Object> r = rows.get(0);
 
-        // Guarantors (up to 3)
-        String[] gNames = {"", "", ""};
-        String[] gNics = {"", "", ""};
-        String[] gAddrs = {"", "", ""};
-        try {
-            String guarSql = "SELECT g.details FROM " + cms("lease_guarantors") + " g " +
-                    "WHERE g.lease = :leaseId AND g.guarantor IS NOT NULL AND g.details IS NOT NULL LIMIT 3";
-            List<Map<String, Object>> gRows = primaryNamedJdbc.queryForList(guarSql, params);
-            for (int i = 0; i < gRows.size() && i < 3; i++) {
-                String json = str(gRows.get(i).get("details"));
-                if (!json.isBlank()) {
-                    JsonNode node = MAPPER.readTree(json);
-                    gNames[i] = node.path("name").asText("");
-                    gNics[i] = node.path("nic").asText("");
-                    gAddrs[i] = node.path("address").asText("");
-                }
-            }
-        } catch (Exception e) {
-            log.warn("Could not parse guarantor details for lease {}: {}", leaseId, e.getMessage());
+        String cusFullName = str(r.get("customer_full_name"));
+        String cusShortName = str(r.get("customer_short_name"));
+        if (cusShortName.isBlank()) cusShortName = cusFullName;
+
+        String cusL1 = str(r.get("customer_address_l1"));
+        String cusL2 = str(r.get("customer_address_l2"));
+        String cusL3 = str(r.get("customer_address_l3"));
+        String cusAddress = str(r.get("customer_address"));
+        if (cusAddress.isBlank()) {
+            cusAddress = joinNonBlank(" ", cusL1, cusL2, cusL3);
         }
 
-        // Optional Oracle rental dates
-        String rentalStartDate = "";
-        String rentalEndDate = "";
+        String coL1 = str(r.get("co_borrower_address_l1"));
+        String coL2 = str(r.get("co_borrower_address_l2"));
+        String coL3 = str(r.get("co_borrower_address_l3"));
+        String coAddress = str(r.get("co_borrower_address"));
+        if (coAddress.isBlank()) {
+            coAddress = joinNonBlank(" ", coL1, coL2, coL3);
+        }
+
+        String regNoOnly = str(r.get("registration_no"));
+        String chassisNo = str(r.get("chassis_no"));
+        String regOrChassis = regNoOnly.isBlank() ? chassisNo : regNoOnly;
+
+        String assetMake = str(r.get("asset_make"));
+        String assetModel = str(r.get("asset_model"));
+        String makeModel = str(r.get("make_model"));
+        if (makeModel.isBlank()) {
+            makeModel = joinNonBlank(" ", assetMake, assetModel);
+        }
+
+        String leaseAmount = formatMoney(r.get("facility_amount"));
+        String upfrontCharges = formatMoney(r.get("total_upfront_charges"));
+        String interestRate = formatRate(r.get("interest_rate"));
+        String agreementNo = str(r.get("agreement_no"));
+        if (agreementNo.isBlank()) agreementNo = str(r.get("lease_code"));
+
+        String actDate = str(r.get("facility_activation_date"));
+        String actDateWord = formatActivationDateWords(actDate);
+
+        String rentalStartDate = str(r.get("rental_start_date"));
+        String rentalEndDate = str(r.get("rental_end_date"));
         String dueDate = "";
-        String appNo = str(r.get("applicationNo"));
-        if (!appNo.isBlank() && cmsDataSourceConfig.isOracleAvailable()) {
+        if (!rentalStartDate.isBlank()) {
             try {
-                String oraSql = """
-                        SELECT NVL(TO_CHAR(MIN(A.RENTAL_DATE), 'yyyy-mm-dd'), '') AS start_dt,
-                               NVL(TO_CHAR(MAX(A.RENTAL_DATE), 'yyyy-mm-dd'), '') AS end_dt
-                        FROM MRFL.AF_CO_PRO_APP_INSTALLMENT A
-                        WHERE A.APPLICATION_NO = :appNo
-                        """;
-                List<Map<String, Object>> oraRows = cmsDataSourceConfig.getOracleJdbcTemplate()
-                        .queryForList(oraSql, new MapSqlParameterSource().addValue("appNo", appNo));
-                if (!oraRows.isEmpty()) {
-                    rentalStartDate = str(oraRows.get(0).get("START_DT"));
-                    rentalEndDate = str(oraRows.get(0).get("END_DT"));
-                    if (!rentalStartDate.isBlank()) {
-                        dueDate = dayWithSuffix(LocalDate.parse(rentalStartDate).getDayOfMonth());
-                    }
-                }
-            } catch (Exception e) {
-                log.warn("Oracle installment lookup failed for appNo {}: {}", appNo, e.getMessage());
+                dueDate = dayWithSuffix(LocalDate.parse(rentalStartDate.substring(0, 10)).getDayOfMonth());
+            } catch (Exception ignored) {
             }
         }
 
-        // Format payment schedule table data
-        String tblData = formatInstallmentSchedule(str(r.get("installmentJson")));
-        String leaseAmount = str(r.get("facilityAmount"));
-        String interestRate = str(r.get("interestRate"));
-        String cusFullName = str(r.get("cusFullName"));
-        String agreementNo = str(r.get("agreementNo"));
+        String tblData = formatInstallmentSchedule(str(r.get("payment_schedule_text")));
 
         Map<String, String> p = new HashMap<>();
-        p.put("cShortName", str(r.get("cusName")));
+        p.put("cShortName", cusShortName);
         p.put("cFullName", cusFullName);
-        p.put("cAddress", str(r.get("addres")));
-        p.put("nicNo", str(r.get("cus_nic")));
+        p.put("cAddress", cusAddress);
+        p.put("nicNo", padRight13(str(r.get("customer_nic"))));
 
         boolean isRmv = "RMV No Objection Letter".equalsIgnoreCase(letterDisplayName);
-        p.put("regNo", isRmv ? str(r.get("vehiNoOnly")) : str(r.get("vehiNo")));
-        p.put("chassisNo", str(r.get("chasisNo")));
-        p.put("vendorName", str(r.get("vendorName")));
-        p.put("vendorAddress", str(r.get("vendorAddress")));
-        p.put("vendorNic", str(r.get("vendorNic")));
-        p.put("makeModel", str(r.get("makeModel")));
-        p.put("astMake", nonBlankOrSpace(r.get("make")));
-        p.put("mdel", nonBlankOrSpace(r.get("model")));
-        p.put("engineNo", str(r.get("engineNo")));
+        p.put("regNo", isRmv ? regNoOnly : regOrChassis);
+        p.put("chassisNo", chassisNo);
+        p.put("vendorName", str(r.get("vendor_name")));
+        p.put("vendorAddress", str(r.get("vendor_address")));
+        p.put("vendorNic", str(r.get("vendor_nic")));
+        p.put("makeModel", makeModel);
+        p.put("astMake", nonBlankOrSpace(assetMake));
+        p.put("mdel", nonBlankOrSpace(assetModel));
+        p.put("engineNo", str(r.get("engine_no")));
         p.put("makeYear", str(r.get("yom")));
         p.put("leaseAmount", leaseAmount);
         p.put("amountInWord", NumberToWordsConverter.convert(leaseAmount));
         p.put("agreementNo", agreementNo.isBlank() ? "                                 " : agreementNo);
-
-        String actDate = str(r.get("facilityActivationDate"));
         p.put("facilityActivateDate", actDate.isBlank() ? "                                 " : actDate);
-        p.put("facilityActiveDateWord", str(r.get("facilityActivateDateWord")));
+        p.put("facilityActiveDateWord", actDateWord);
 
         String tenor = str(r.get("tenor"));
         p.put("tenorMonth", tenor.isBlank() ? "     " : tenor);
         p.put("lRate", interestRate);
         p.put("leaseRate", NumberToWordsConverter.convert(interestRate));
-        p.put("cvgfh", str(r.get("totalUpfrontCharges")));
+        p.put("cvgfh", upfrontCharges);
         p.put("tblData", tblData);
 
         // Co-applicant & address lines
-        p.put("ApNm", nonBlankOrSpace(r.get("name2")));
-        p.put("nnia", nonBlankOrSpace(r.get("nic2")));
-        p.put("JcNm", nonBlankOrSpace(r.get("coFullname")));
-        p.put("colpadrs", nonBlankOrSpace(r.get("adrs2")));
-        p.put("jansm", nonBlankOrSpace(r.get("cusL1")));
-        p.put("Dgadr2", nonBlankOrSpace(r.get("cusL2")));
-        p.put("Ghafg3", nonBlankOrSpace(r.get("cusL3")));
-        p.put("coAdrs", nonBlankOrSpace(r.get("coL1")));
-        p.put("vbhyu", nonBlankOrSpace(r.get("coL2")));
-        p.put("tyhjk", nonBlankOrSpace(r.get("coL3")));
+        p.put("ApNm", nonBlankOrSpace(r.get("co_borrower_short_name")));
+        p.put("nnia", nonBlankOrSpace(padRight13(str(r.get("co_borrower_nic")))));
+        p.put("JcNm", nonBlankOrSpace(r.get("co_borrower_full_name")));
+        p.put("colpadrs", nonBlankOrSpace(coAddress));
+        p.put("jansm", nonBlankOrSpace(cusL1));
+        p.put("Dgadr2", nonBlankOrSpace(cusL2));
+        p.put("Ghafg3", nonBlankOrSpace(cusL3));
+        p.put("coAdrs", nonBlankOrSpace(coL1));
+        p.put("vbhyu", nonBlankOrSpace(coL2));
+        p.put("tyhjk", nonBlankOrSpace(coL3));
 
         // Insurance
-        p.put("comn", nonBlankOrSpace(r.get("insuName")));
-        p.put("polno", nonBlankOrSpace(r.get("insupolicyno")));
+        p.put("comn", nonBlankOrSpace(r.get("insurance_company")));
+        p.put("polno", nonBlankOrSpace(r.get("insurance_policy_no")));
 
         // Guarantors 1, 2, 3
-        p.put("ghname", gNames[0]);
-        p.put("ghnic", gNics[0]);
-        p.put("adrsth", gAddrs[0]);
-        p.put("ghnames", gNames[1]);
-        p.put("g2Nic", gNics[1]);
-        p.put("g2Address", gAddrs[1]);
-        p.put("gcnm", gNames[2].isBlank() ? " " : gNames[2]);
-        p.put("ganc", gNics[2].isBlank() ? " " : gNics[2]);
-        p.put("gdars", gAddrs[2].isBlank() ? " " : gAddrs[2]);
+        p.put("ghname", str(r.get("guarantor1_name")));
+        p.put("ghnic", str(r.get("guarantor1_nic")));
+        p.put("adrsth", str(r.get("guarantor1_address")));
+        p.put("ghnames", str(r.get("guarantor2_name")));
+        p.put("g2Nic", str(r.get("guarantor2_nic")));
+        p.put("g2Address", str(r.get("guarantor2_address")));
+        p.put("gcnm", nonBlankOrSpace(r.get("guarantor3_name")));
+        p.put("ganc", nonBlankOrSpace(r.get("guarantor3_nic")));
+        p.put("gdars", nonBlankOrSpace(r.get("guarantor3_address")));
 
         // Rental dates
         p.put("rentalStartDate", rentalStartDate.isBlank() ? "                            " : rentalStartDate);
@@ -575,13 +538,17 @@ public class FacilityLetterService {
         return map;
     }
 
-    private String formatInstallmentSchedule(String json) {
-        if (json == null || json.isBlank() || "null".equalsIgnoreCase(json)) {
+    private String formatInstallmentSchedule(String raw) {
+        if (raw == null || raw.isBlank() || "null".equalsIgnoreCase(raw)) {
             return "";
         }
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith("[")) {
+            return trimmed;
+        }
         try {
-            JsonNode arr = MAPPER.readTree(json);
-            if (!arr.isArray()) return "";
+            JsonNode arr = MAPPER.readTree(trimmed);
+            if (!arr.isArray()) return trimmed;
             NumberFormat nf = NumberFormat.getNumberInstance(Locale.US);
             List<String> lines = new ArrayList<>();
             for (JsonNode node : arr) {
@@ -594,7 +561,38 @@ public class FacilityLetterService {
             }
             return String.join("\n ", lines);
         } catch (Exception e) {
-            return "";
+            return trimmed;
+        }
+    }
+
+    private static String formatActivationDateWords(String dateStr) {
+        if (dateStr == null || dateStr.isBlank()) return "";
+        try {
+            LocalDate d = LocalDate.parse(dateStr.substring(0, 10));
+            return dayWithSuffix(d.getDayOfMonth()) + " Day Of " +
+                    d.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH));
+        } catch (Exception e) {
+            return dateStr;
+        }
+    }
+
+    private static String formatMoney(Object val) {
+        if (val == null) return "";
+        try {
+            BigDecimal bd = new BigDecimal(String.valueOf(val).replace(",", "").trim());
+            return new DecimalFormat("#,##0.00").format(bd);
+        } catch (Exception e) {
+            return str(val);
+        }
+    }
+
+    private static String formatRate(Object val) {
+        if (val == null) return "";
+        try {
+            BigDecimal bd = new BigDecimal(String.valueOf(val).trim()).stripTrailingZeros();
+            return bd.toPlainString();
+        } catch (Exception e) {
+            return str(val);
         }
     }
 
@@ -604,6 +602,20 @@ public class FacilityLetterService {
                 : (day % 10 == 2) ? "nd"
                 : (day % 10 == 3) ? "rd" : "th";
         return day + suffix;
+    }
+
+    private static String padRight13(String s) {
+        if (s == null || s.isEmpty()) return "";
+        if (s.length() >= 13) return s.substring(0, 13);
+        return String.format("%-13s", s);
+    }
+
+    private static String joinNonBlank(String sep, String... parts) {
+        List<String> out = new ArrayList<>();
+        for (String part : parts) {
+            if (part != null && !part.isBlank()) out.add(part.trim());
+        }
+        return String.join(sep, out);
     }
 
     private static String str(Object obj) {
