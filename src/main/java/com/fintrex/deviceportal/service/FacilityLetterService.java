@@ -130,17 +130,6 @@ public class FacilityLetterService {
                     """);
 
             primaryJdbc.execute("""
-                    CREATE TABLE IF NOT EXISTS cbs.facility_letter_product (
-                        id INT AUTO_INCREMENT PRIMARY KEY,
-                        sub_product VARCHAR(30) NOT NULL,
-                        description VARCHAR(150) NOT NULL,
-                        status VARCHAR(30) NOT NULL DEFAULT 'active',
-                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                        KEY idx_flp_sub_status (sub_product, status)
-                    )
-                    """);
-
-            primaryJdbc.execute("""
                     CREATE TABLE IF NOT EXISTS cbs.facility_letter_data (
                         id BIGINT AUTO_INCREMENT PRIMARY KEY,
                         product_category VARCHAR(20) NOT NULL DEFAULT '2W',
@@ -281,17 +270,15 @@ public class FacilityLetterService {
 
     public List<Map<String, Object>> searchProducts(String category, String query) {
         String sql = """
-                SELECT id AS `value`, description AS `text`
-                FROM cbs.facility_letter_product
-                WHERE status LIKE '%active%'
-                  AND (:category = '' OR UPPER(sub_product) = UPPER(:category))
-                  AND (:q = '' OR description LIKE :qLike)
-                ORDER BY description ASC
-                LIMIT 100
+                SELECT COALESCE(NULLIF(TRIM(product_code), ''), CAST(code_val AS CHAR)) AS `value`,
+                       product_name AS `text`
+                FROM cbs.product
+                WHERE (:q = '' OR product_name LIKE :qLike OR product_code LIKE :qLike)
+                ORDER BY product_name ASC
+                LIMIT 200
                 """;
         String q = query == null ? "" : query.trim();
         MapSqlParameterSource params = new MapSqlParameterSource()
-                .addValue("category", category == null ? "" : category.trim())
                 .addValue("q", q)
                 .addValue("qLike", "%" + q + "%");
         return primaryNamedJdbc.queryForList(sql, params);
@@ -299,6 +286,8 @@ public class FacilityLetterService {
 
     public List<Map<String, Object>> searchLeases(String productId, String productName, String query) {
         String q = query == null ? "" : query.trim();
+        String pId = productId == null ? "" : productId.trim();
+        String pName = productName == null ? "" : productName.trim();
         String sql = """
                 SELECT id AS `value`,
                        CONCAT(COALESCE(NULLIF(agreement_no, ''), lease_code),
@@ -306,13 +295,14 @@ public class FacilityLetterService {
                                    THEN CONCAT(' — ', COALESCE(customer_short_name, customer_full_name))
                                    ELSE '' END) AS `text`
                 FROM cbs.facility_letter_data
-                WHERE product_id = :product
+                WHERE (product_id = :product OR (:productName <> '' AND product_name = :productName))
                   AND (:q = '' OR lease_code LIKE :qLike OR agreement_no LIKE :qLike OR customer_full_name LIKE :qLike)
                 ORDER BY id DESC
                 LIMIT 100
                 """;
         MapSqlParameterSource params = new MapSqlParameterSource()
-                .addValue("product", productId == null ? "" : productId.trim())
+                .addValue("product", pId)
+                .addValue("productName", pName)
                 .addValue("q", q)
                 .addValue("qLike", "%" + q + "%");
         return primaryNamedJdbc.queryForList(sql, params);
