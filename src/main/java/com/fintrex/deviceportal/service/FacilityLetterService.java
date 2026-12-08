@@ -130,6 +130,17 @@ public class FacilityLetterService {
                     """);
 
             primaryJdbc.execute("""
+                    CREATE TABLE IF NOT EXISTS cbs.facility_letter_product (
+                        id INT AUTO_INCREMENT PRIMARY KEY,
+                        sub_product VARCHAR(30) NOT NULL,
+                        description VARCHAR(150) NOT NULL,
+                        status VARCHAR(30) NOT NULL DEFAULT 'active',
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        KEY idx_flp_sub_status (sub_product, status)
+                    )
+                    """);
+
+            primaryJdbc.execute("""
                     CREATE TABLE IF NOT EXISTS cbs.facility_letter_data (
                         id BIGINT AUTO_INCREMENT PRIMARY KEY,
                         product_category VARCHAR(20) NOT NULL DEFAULT '2W',
@@ -270,11 +281,12 @@ public class FacilityLetterService {
 
     public List<Map<String, Object>> searchProducts(String category, String query) {
         String sql = """
-                SELECT DISTINCT product_id AS `value`, product_name AS `text`
-                FROM cbs.facility_letter_data
-                WHERE (:category = '' OR UPPER(product_category) = UPPER(:category))
-                  AND (:q = '' OR product_name LIKE :qLike OR product_id LIKE :qLike)
-                ORDER BY product_name ASC
+                SELECT id AS `value`, description AS `text`
+                FROM cbs.facility_letter_product
+                WHERE status LIKE '%active%'
+                  AND (:category = '' OR UPPER(sub_product) = UPPER(:category))
+                  AND (:q = '' OR description LIKE :qLike)
+                ORDER BY description ASC
                 LIMIT 100
                 """;
         String q = query == null ? "" : query.trim();
