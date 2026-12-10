@@ -174,5 +174,10 @@ public class PageController {
         return "disbursement-report";
     }
 
+    @GetMapping("/gl-reconciliation")
+    public String glReconciliation() {
+        return "gl-reconciliation";
+    }
+
 }
 
