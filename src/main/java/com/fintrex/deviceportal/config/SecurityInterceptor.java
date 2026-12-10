@@ -162,18 +162,27 @@ public class SecurityInterceptor implements HandlerInterceptor {
     }
 
     private boolean checkApiPermission(String path, List<Screen> permittedScreens, User currentUser, HttpServletRequest request, HttpServletResponse response) throws Exception {
-        // Find if this API route requires a specific screen permission
+        // Find the most specific (longest) matching API prefix on a path-segment boundary
+        String matchedPrefix = null;
+        String requiredScreen = null;
         for (Map.Entry<String, String> entry : API_SCREEN_MAP.entrySet()) {
-            if (path.startsWith(entry.getKey())) {
-                String requiredScreen = entry.getValue();
-                boolean isPermitted = permittedScreens != null && permittedScreens.stream()
-                        .anyMatch(s -> s.getPath().equalsIgnoreCase(requiredScreen));
-                if (!isPermitted) {
-                    userService.logAccess(currentUser.getUsername(), path, request.getRemoteAddr(), "API_DENIED");
-                    response.sendError(HttpServletResponse.SC_FORBIDDEN, "Access Denied: Missing screen permission for " + requiredScreen);
-                    return false;
+            String prefix = entry.getKey();
+            if (path.equals(prefix) || path.startsWith(prefix + "/")) {
+                if (matchedPrefix == null || prefix.length() > matchedPrefix.length()) {
+                    matchedPrefix = prefix;
+                    requiredScreen = entry.getValue();
                 }
-                break;
+            }
+        }
+
+        if (requiredScreen != null) {
+            final String screenToCheck = requiredScreen;
+            boolean isPermitted = permittedScreens != null && permittedScreens.stream()
+                    .anyMatch(s -> s.getPath().equalsIgnoreCase(screenToCheck));
+            if (!isPermitted) {
+                userService.logAccess(currentUser.getUsername(), path, request.getRemoteAddr(), "API_DENIED");
+                response.sendError(HttpServletResponse.SC_FORBIDDEN, "Access Denied: Missing screen permission for " + screenToCheck);
+                return false;
             }
         }
         return true;
