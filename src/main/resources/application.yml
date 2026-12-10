@@ -9,12 +9,20 @@ spring:
     view:
       prefix: /WEB-INF/jsp/
       suffix: .jsp
+  servlet:
+    multipart:
+      max-file-size: 200MB
+      max-request-size: 200MB
+      file-size-threshold: 2MB
 
 server:
   port: 3478
   forward-headers-strategy: framework
   servlet:
     context-path: /device-portal
+  tomcat:
+    max-swallow-size: 200MB
+    max-http-form-post-size: 200MB
 
 api:
   nimble:

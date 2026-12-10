@@ -153,8 +153,8 @@
                                     <input type="text" class="form-control form-control-sm" id="searchAccount" placeholder="Search account...">
                                 </div>
                                 <div class="col-md-4 d-flex flex-wrap justify-content-end gap-2">
-                                    <input type="file" id="openingFileInput" accept=".xlsx,.xls" class="d-none">
-                                    <button class="btn btn-outline-primary btn-sm text-nowrap" type="button" id="uploadOpeningBtn" title="Upload Opening Balance Excel">
+                                    <input type="file" id="openingFileInput" accept=".xlsx,.xls,.csv" class="d-none">
+                                    <button class="btn btn-outline-primary btn-sm text-nowrap" type="button" id="uploadOpeningBtn" title="Upload Opening Balance Excel (.xlsx / .csv)">
                                         <span class="fas fa-file-upload me-1"></span> Upload Opening Excel
                                     </button>
                                     <button class="btn btn-outline-warning btn-sm text-nowrap" type="button" id="syncGlBtn" title="Single-pass sync from cbs.account_statement">
@@ -273,6 +273,19 @@
             const CTX = '${pageContext.request.contextPath}';
             let dtRecon = null;
             let syncPollTimer = null;
+            let uploadPollTimer = null;
+
+            async function parseJsonSafe(res) {
+                const text = await res.text();
+                try {
+                    return JSON.parse(text);
+                } catch (e) {
+                    if (res.status === 413) {
+                        throw new Error('File too large (HTTP 413). Increase Tomcat/proxy upload limit or upload as CSV.');
+                    }
+                    throw new Error('Server returned HTTP ' + res.status + ' (non-JSON response). Please check server logs or re-login.');
+                }
+            }
 
             function fmt(val) {
                 const n = Number(val);
@@ -338,9 +351,52 @@
                     .catch(() => {});
             }
 
+            function updateUploadBadge(upload, fallbackCount) {
+                const badge = $('#openingBadge');
+                const btn = $('#uploadOpeningBtn');
+                if (upload && (upload.running || upload.status === 'RUNNING')) {
+                    const loaded = Number(upload.rowsLoaded || 0).toLocaleString();
+                    badge.attr('class', 'status-pill bg-soft-warning text-warning')
+                         .text('Opening Import: ' + loaded + ' rows...');
+                    btn.prop('disabled', true);
+                    if (!uploadPollTimer) {
+                        uploadPollTimer = setInterval(pollUploadStatus, 2000);
+                    }
+                    return;
+                }
+                btn.prop('disabled', false);
+                if (uploadPollTimer) {
+                    clearInterval(uploadPollTimer);
+                    uploadPollTimer = null;
+                }
+                if (fallbackCount !== undefined) {
+                    const cnt = Number(fallbackCount || 0);
+                    badge.attr('class', cnt > 0 ? 'status-pill bg-soft-success text-success' : 'status-pill bg-soft-warning text-warning')
+                         .text(cnt > 0 ? ('Opening: ' + cnt.toLocaleString() + ' accounts') : 'Opening: Not uploaded');
+                }
+            }
+
+            function pollUploadStatus() {
+                fetch(CTX + '/api/gl-reconciliation/upload-status')
+                    .then(parseJsonSafe)
+                    .then(up => {
+                        const wasRunning = uploadPollTimer !== null;
+                        updateUploadBadge(up);
+                        if (wasRunning && !up.running) {
+                            if (up.status === 'COMPLETED') {
+                                showAlert('success', up.message || 'Opening Balance import completed.');
+                                loadMetadata(true);
+                            } else if (up.status === 'FAILED') {
+                                showAlert('danger', up.message || 'Opening Balance import failed.');
+                            }
+                        }
+                    })
+                    .catch(() => {});
+            }
+
             function loadMetadata(thenLoadReport) {
                 fetch(CTX + '/api/gl-reconciliation/meta')
-                    .then(r => r.json())
+                    .then(parseJsonSafe)
                     .then(meta => {
                         if (meta.defaultFromDate && !$('#fromDate').val()) {
                             $('#fromDate').val(meta.defaultFromDate);
@@ -351,11 +407,7 @@
                         if (meta.latestPortfolioDate) {
                             $('#portfolioDateBadge').text('Portfolio As-At: ' + meta.latestPortfolioDate);
                         }
-                        const cnt = Number(meta.openingCount || 0);
-                        $('#openingBadge')
-                            .attr('class', cnt > 0 ? 'status-pill bg-soft-success text-success' : 'status-pill bg-soft-warning text-warning')
-                            .text(cnt > 0 ? ('Opening: ' + cnt.toLocaleString() + ' accounts') : 'Opening: Not uploaded');
-
+                        updateUploadBadge(meta.upload, meta.openingCount);
                         updateSyncBadge(meta.sync);
                         if (thenLoadReport) loadReport();
                     })
@@ -379,13 +431,18 @@
                     body: JSON.stringify(payload)
                 })
                 .then(async r => {
-                    const data = await r.json();
+                    const data = await parseJsonSafe(r);
                     if (!r.ok || data.error) throw new Error(data.message || 'Failed to load report');
                     return data;
                 })
                 .then(res => {
                     const t = res.totals || {};
                     const rows = res.rows || [];
+                    if (res.truncated) {
+                        showAlert('info', 'Showing first ' + Number(res.rowLimit || 2000).toLocaleString() + ' of ' +
+                            Number(res.totalFilteredRows || 0).toLocaleString() +
+                            ' accounts in table (KPI totals include ALL accounts). Use Search or click Excel to export all rows.');
+                    }
 
                     if (res.portfolioDate) {
                         $('#portfolioDateBadge').text('Portfolio As-At: ' + res.portfolioDate);
@@ -467,7 +524,7 @@
                     if (e.which === 13) loadReport();
                 });
 
-                // Upload Opening Balance Excel
+                // Upload Opening Balance Excel (streaming async import for 400k+ rows)
                 $('#uploadOpeningBtn').on('click', () => $('#openingFileInput').click());
                 $('#openingFileInput').on('change', function() {
                     const file = this.files && this.files[0];
@@ -475,7 +532,7 @@
                     const fd = new FormData();
                     fd.append('file', file);
 
-                    $('#reconLoaderText').text('Uploading Opening Balance Excel...');
+                    $('#reconLoaderText').text('Uploading file to server...');
                     $('#reconLoader').css('display', 'flex');
 
                     fetch(CTX + '/api/gl-reconciliation/upload-opening', {
@@ -483,14 +540,13 @@
                         body: fd
                     })
                     .then(async r => {
-                        const data = await r.json();
+                        const data = await parseJsonSafe(r);
                         if (!r.ok || data.error) throw new Error(data.message || 'Upload failed');
                         return data;
                     })
                     .then(res => {
-                        showAlert('success', 'Uploaded ' + (res.accountsLoaded || 0).toLocaleString() +
-                            ' accounts (Total Opening Balance: ' + fmt(res.totalOpeningBalance) + ').');
-                        loadMetadata(true);
+                        showAlert('info', res.message || 'Streaming import started in background...');
+                        updateUploadBadge({ running: true, status: 'RUNNING', rowsLoaded: 0 });
                     })
                     .catch(err => showAlert('danger', err.message))
                     .finally(() => {

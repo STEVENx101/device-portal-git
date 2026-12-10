@@ -38,6 +38,11 @@ public class GlReconciliationController {
         return ResponseEntity.ok(service.getSyncStatus());
     }
 
+    @GetMapping("/upload-status")
+    public ResponseEntity<Map<String, Object>> getUploadStatus() {
+        return ResponseEntity.ok(service.getUploadStatus());
+    }
+
     @PostMapping("/upload-opening")
     public ResponseEntity<?> uploadOpening(
             @RequestParam("file") MultipartFile file,
@@ -45,7 +50,7 @@ public class GlReconciliationController {
         try {
             User user = (User) session.getAttribute("currentUser");
             String username = user != null ? user.getUsername() : "system";
-            return ResponseEntity.ok(service.uploadOpeningBalance(file, username));
+            return ResponseEntity.accepted().body(service.startOpeningUpload(file, username));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", true, "message", e.getMessage()));
         } catch (Exception e) {

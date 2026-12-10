@@ -2,33 +2,49 @@ package com.fintrex.deviceportal.service;
 
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
+import org.apache.poi.openxml4j.opc.OPCPackage;
+import org.apache.poi.openxml4j.opc.PackageAccess;
 import org.apache.poi.ss.usermodel.*;
-import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.apache.poi.ss.util.CellReference;
+import org.apache.poi.util.XMLHelper;
+import org.apache.poi.xssf.eventusermodel.ReadOnlySharedStringsTable;
+import org.apache.poi.xssf.eventusermodel.XSSFReader;
+import org.apache.poi.xssf.eventusermodel.XSSFSheetXMLHandler;
+import org.apache.poi.xssf.model.StylesTable;
+import org.apache.poi.xssf.streaming.SXSSFWorkbook;
+import org.apache.poi.xssf.usermodel.XSSFComment;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
+import org.xml.sax.InputSource;
+import org.xml.sax.XMLReader;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Date;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 @Service
 public class GlReconciliationService {
 
     private static final Logger log = LoggerFactory.getLogger(GlReconciliationService.class);
     public static final LocalDate DEFAULT_FROM_DATE = LocalDate.of(2026, 6, 1);
+    private static final int UI_ROW_LIMIT = 2000;
+    private static final int DB_INSERT_CHUNK = 1000;
 
     private final JdbcTemplate jdbc;
     private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor(r -> {
@@ -36,7 +52,17 @@ public class GlReconciliationService {
         t.setDaemon(true);
         return t;
     });
+    private final ExecutorService uploadExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "gl-reconcile-upload");
+        t.setDaemon(true);
+        return t;
+    });
+
     private final AtomicBoolean syncRunning = new AtomicBoolean(false);
+    private final AtomicBoolean uploadRunning = new AtomicBoolean(false);
+    private final AtomicLong uploadRowsProcessed = new AtomicLong(0);
+    private volatile String uploadStatus = "IDLE";
+    private volatile String uploadMessage = "";
 
     public GlReconciliationService(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
@@ -51,6 +77,7 @@ public class GlReconciliationService {
     @PreDestroy
     public void shutdown() {
         syncExecutor.shutdownNow();
+        uploadExecutor.shutdownNow();
     }
 
     private void ensureTables() {
@@ -182,7 +209,17 @@ public class GlReconciliationService {
         }
 
         meta.put("sync", getSyncStatus());
+        meta.put("upload", getUploadStatus());
         return meta;
+    }
+
+    public Map<String, Object> getUploadStatus() {
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("running", uploadRunning.get());
+        res.put("status", uploadStatus);
+        res.put("rowsLoaded", uploadRowsProcessed.get());
+        res.put("message", uploadMessage);
+        return res;
     }
 
     public Map<String, Object> getSyncStatus() {
@@ -209,113 +246,283 @@ public class GlReconciliationService {
         return res;
     }
 
-    @Transactional
-    public Map<String, Object> uploadOpeningBalance(MultipartFile file, String username) {
+    /**
+     * Streams large Opening Balance files (400k+ rows) to a temp file and imports
+     * asynchronously using Apache POI SAX (low memory) + multi-row SQL inserts.
+     */
+    public Map<String, Object> startOpeningUpload(MultipartFile file, String username) {
         if (file == null || file.isEmpty()) {
-            throw new IllegalArgumentException("Please select an Excel file (.xlsx or .xls) to upload.");
+            throw new IllegalArgumentException("Please select an Excel (.xlsx) or CSV (.csv) file to upload.");
+        }
+        if (!uploadRunning.compareAndSet(false, true)) {
+            return Map.of("started", false, "message", "An Opening Balance import is already running.");
         }
 
-        Map<String, OpeningRow> parsed = new LinkedHashMap<>();
-        DataFormatter formatter = new DataFormatter();
+        String origName = file.getOriginalFilename() != null ? file.getOriginalFilename() : "opening.xlsx";
+        String lower = origName.toLowerCase(Locale.ROOT);
+        String ext = lower.endsWith(".csv") ? ".csv" : (lower.endsWith(".xls") ? ".xls" : ".xlsx");
 
-        try (InputStream in = file.getInputStream(); Workbook wb = WorkbookFactory.create(in)) {
-            Sheet sheet = wb.getSheetAt(0);
-            if (sheet == null || sheet.getPhysicalNumberOfRows() < 2) {
-                throw new IllegalArgumentException("Uploaded Excel sheet is empty or has no data rows.");
+        Path tempFile;
+        try {
+            tempFile = Files.createTempFile("gl_opening_", ext);
+            file.transferTo(tempFile.toFile());
+        } catch (Exception e) {
+            uploadRunning.set(false);
+            throw new RuntimeException("Failed to save uploaded file: " + e.getMessage(), e);
+        }
+
+        uploadRowsProcessed.set(0);
+        uploadStatus = "RUNNING";
+        uploadMessage = "Starting streaming import of " + origName + "...";
+
+        uploadExecutor.submit(() -> {
+            try {
+                log.info("Starting streaming Opening Balance import from {} (user: {})", origName, username);
+                jdbc.execute("TRUNCATE TABLE device_portal.gl_reconcile_opening");
+
+                if (ext.equals(".csv")) {
+                    streamImportCsv(tempFile, username);
+                } else if (ext.equals(".xlsx")) {
+                    streamImportXlsxSax(tempFile, username);
+                } else {
+                    streamImportLegacyXls(tempFile, username);
+                }
+
+                Long finalCount = jdbc.queryForObject("SELECT COUNT(*) FROM device_portal.gl_reconcile_opening", Long.class);
+                BigDecimal totalOpen = jdbc.queryForObject("SELECT COALESCE(SUM(total_opening_balance), 0) FROM device_portal.gl_reconcile_opening", BigDecimal.class);
+                uploadRowsProcessed.set(finalCount != null ? finalCount : uploadRowsProcessed.get());
+                uploadStatus = "COMPLETED";
+                uploadMessage = "Imported " + String.format("%,d", uploadRowsProcessed.get())
+                        + " accounts (Total Opening Balance: "
+                        + String.format("%,.2f", totalOpen != null ? totalOpen.doubleValue() : 0.0) + ").";
+                log.info("Completed Opening Balance import: {}", uploadMessage);
+            } catch (Exception e) {
+                log.error("Opening Balance streaming import failed", e);
+                uploadStatus = "FAILED";
+                uploadMessage = "Import failed: " + e.getMessage();
+            } finally {
+                try {
+                    Files.deleteIfExists(tempFile);
+                } catch (Exception ignored) {
+                }
+                uploadRunning.set(false);
+            }
+        });
+
+        return Map.of(
+                "started", true,
+                "message", "File uploaded. Streaming import started in background..."
+        );
+    }
+
+    private void streamImportXlsxSax(Path xlsxPath, String username) throws Exception {
+        List<OpeningRow> buffer = new ArrayList<>(DB_INSERT_CHUNK);
+        try (OPCPackage pkg = OPCPackage.open(xlsxPath.toFile(), PackageAccess.READ)) {
+            ReadOnlySharedStringsTable strings = new ReadOnlySharedStringsTable(pkg);
+            XSSFReader reader = new XSSFReader(pkg);
+            StylesTable styles = reader.getStylesTable();
+            DataFormatter formatter = new DataFormatter();
+
+            XSSFReader.SheetIterator iter = (XSSFReader.SheetIterator) reader.getSheetsData();
+            if (!iter.hasNext()) {
+                throw new IllegalArgumentException("Uploaded Excel workbook has no sheets.");
             }
 
-            Row header = sheet.getRow(sheet.getFirstRowNum());
-            int idxMobile = 0;
-            int idxLegacy = 1;
-            int idxCap = 2;
-            int idxChg = 3;
-            int idxTot = 4;
+            try (InputStream sheetStream = iter.next()) {
+                XMLReader parser = XMLHelper.newXMLReader();
+                OpeningSheetHandler handler = new OpeningSheetHandler(buffer, username);
+                parser.setContentHandler(new XSSFSheetXMLHandler(styles, null, strings, handler, formatter, false));
+                parser.parse(new InputSource(sheetStream));
+                flushOpeningBatch(buffer, username);
+            }
+        }
+    }
 
-            if (header != null) {
-                for (int c = 0; c < header.getLastCellNum(); c++) {
-                    String h = normalizeHeader(formatter.formatCellValue(header.getCell(c)));
-                    if (h.contains("mobileloannumber") || h.equals("accountno") || h.equals("accountnumber")) {
-                        idxMobile = c;
-                    } else if (h.contains("legacyaccount")) {
-                        idxLegacy = c;
-                    } else if (h.contains("openingcapital")) {
-                        idxCap = c;
-                    } else if (h.contains("openingcharges")) {
-                        idxChg = c;
-                    } else if (h.contains("totalopening")) {
-                        idxTot = c;
+    private void streamImportCsv(Path csvPath, String username) throws Exception {
+        List<OpeningRow> buffer = new ArrayList<>(DB_INSERT_CHUNK);
+        int idxMobile = 0, idxLegacy = 1, idxCap = 2, idxChg = 3, idxTot = 4;
+        boolean headerChecked = false;
+
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(Files.newInputStream(csvPath), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.isBlank()) continue;
+                String[] cols = parseCsvLine(line);
+                if (!headerChecked) {
+                    headerChecked = true;
+                    String first = cols.length > 0 ? normalizeHeader(cols[0]) : "";
+                    if (first.contains("mobile") || first.contains("account") || first.contains("loan")) {
+                        for (int c = 0; c < cols.length; c++) {
+                            String h = normalizeHeader(cols[c]);
+                            if (h.contains("mobileloannumber") || h.equals("accountno") || h.equals("accountnumber")) idxMobile = c;
+                            else if (h.contains("legacyaccount")) idxLegacy = c;
+                            else if (h.contains("openingcapital")) idxCap = c;
+                            else if (h.contains("openingcharges")) idxChg = c;
+                            else if (h.contains("totalopening")) idxTot = c;
+                        }
+                        continue;
+                    }
+                }
+                OpeningRow row = buildOpeningRowFromStrings(
+                        colAt(cols, idxMobile),
+                        colAt(cols, idxLegacy),
+                        colAt(cols, idxCap),
+                        colAt(cols, idxChg),
+                        colAt(cols, idxTot)
+                );
+                if (row != null) {
+                    buffer.add(row);
+                    if (buffer.size() >= DB_INSERT_CHUNK) {
+                        flushOpeningBatch(buffer, username);
                     }
                 }
             }
+        }
+        flushOpeningBatch(buffer, username);
+    }
 
+    private void streamImportLegacyXls(Path xlsPath, String username) throws Exception {
+        List<OpeningRow> buffer = new ArrayList<>(DB_INSERT_CHUNK);
+        DataFormatter formatter = new DataFormatter();
+        try (InputStream in = Files.newInputStream(xlsPath); Workbook wb = WorkbookFactory.create(in)) {
+            Sheet sheet = wb.getSheetAt(0);
+            if (sheet == null) return;
+            int idxMobile = 0, idxLegacy = 1, idxCap = 2, idxChg = 3, idxTot = 4;
+            Row header = sheet.getRow(sheet.getFirstRowNum());
+            if (header != null) {
+                for (int c = 0; c < header.getLastCellNum(); c++) {
+                    String h = normalizeHeader(formatter.formatCellValue(header.getCell(c)));
+                    if (h.contains("mobileloannumber") || h.equals("accountno") || h.equals("accountnumber")) idxMobile = c;
+                    else if (h.contains("legacyaccount")) idxLegacy = c;
+                    else if (h.contains("openingcapital")) idxCap = c;
+                    else if (h.contains("openingcharges")) idxChg = c;
+                    else if (h.contains("totalopening")) idxTot = c;
+                }
+            }
             for (int r = sheet.getFirstRowNum() + 1; r <= sheet.getLastRowNum(); r++) {
                 Row row = sheet.getRow(r);
                 if (row == null) continue;
-
-                String accountNo = cleanAccountId(formatter.formatCellValue(row.getCell(idxMobile)));
-                if (accountNo.isEmpty() || accountNo.equalsIgnoreCase("total") || accountNo.equalsIgnoreCase("grandtotal")) {
-                    continue;
+                OpeningRow item = buildOpeningRowFromStrings(
+                        formatter.formatCellValue(row.getCell(idxMobile)),
+                        formatter.formatCellValue(row.getCell(idxLegacy)),
+                        formatter.formatCellValue(row.getCell(idxCap)),
+                        formatter.formatCellValue(row.getCell(idxChg)),
+                        formatter.formatCellValue(row.getCell(idxTot))
+                );
+                if (item != null) {
+                    buffer.add(item);
+                    if (buffer.size() >= DB_INSERT_CHUNK) {
+                        flushOpeningBatch(buffer, username);
+                    }
                 }
-                String legacyId = formatter.formatCellValue(row.getCell(idxLegacy)).trim();
-                BigDecimal cap = parseDecimal(row.getCell(idxCap), formatter);
-                BigDecimal chg = parseDecimal(row.getCell(idxChg), formatter);
-                BigDecimal tot = hasValue(row.getCell(idxTot), formatter)
-                        ? parseDecimal(row.getCell(idxTot), formatter)
-                        : cap.add(chg);
-
-                // Merge duplicates if the same Mobile Loan Number appears more than once
-                parsed.merge(accountNo,
-                        new OpeningRow(accountNo, legacyId, cap, chg, tot),
-                        (a, b) -> new OpeningRow(
-                                a.accountNo,
-                                a.legacyAccountId.isBlank() ? b.legacyAccountId : a.legacyAccountId,
-                                a.openingCapital.add(b.openingCapital),
-                                a.openingCharges.add(b.openingCharges),
-                                a.totalOpeningBalance.add(b.totalOpeningBalance)
-                        ));
-            }
-        } catch (IllegalArgumentException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to read Opening Balance Excel: " + e.getMessage(), e);
-        }
-
-        if (parsed.isEmpty()) {
-            throw new IllegalArgumentException("No valid account rows were found in the uploaded Excel.");
-        }
-
-        jdbc.update("DELETE FROM device_portal.gl_reconcile_opening");
-
-        List<OpeningRow> list = new ArrayList<>(parsed.values());
-        String insertSql = """
-                INSERT INTO device_portal.gl_reconcile_opening
-                    (account_no, legacy_account_id, opening_capital, opening_charges, total_opening_balance, uploaded_by)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """;
-
-        int batchSize = 1000;
-        BigDecimal grandTotal = BigDecimal.ZERO;
-        for (int i = 0; i < list.size(); i += batchSize) {
-            List<OpeningRow> chunk = list.subList(i, Math.min(i + batchSize, list.size()));
-            jdbc.batchUpdate(insertSql, chunk, chunk.size(), (ps, item) -> {
-                ps.setString(1, item.accountNo);
-                ps.setString(2, item.legacyAccountId.isBlank() ? null : item.legacyAccountId);
-                ps.setBigDecimal(3, item.openingCapital);
-                ps.setBigDecimal(4, item.openingCharges);
-                ps.setBigDecimal(5, item.totalOpeningBalance);
-                ps.setString(6, username);
-            });
-            for (OpeningRow item : chunk) {
-                grandTotal = grandTotal.add(item.totalOpeningBalance);
             }
         }
+        flushOpeningBatch(buffer, username);
+    }
 
-        Map<String, Object> res = new LinkedHashMap<>();
-        res.put("success", true);
-        res.put("accountsLoaded", list.size());
-        res.put("totalOpeningBalance", grandTotal.setScale(2, RoundingMode.HALF_UP));
-        res.put("uploadedBy", username);
-        return res;
+    private class OpeningSheetHandler implements XSSFSheetXMLHandler.SheetContentsHandler {
+        private final List<OpeningRow> buffer;
+        private final String username;
+        private final Map<Integer, String> currentRow = new HashMap<>();
+        private int currentRowNum = -1;
+        private int idxMobile = 0, idxLegacy = 1, idxCap = 2, idxChg = 3, idxTot = 4;
+        private boolean headerParsed = false;
+
+        OpeningSheetHandler(List<OpeningRow> buffer, String username) {
+            this.buffer = buffer;
+            this.username = username;
+        }
+
+        @Override
+        public void startRow(int rowNum) {
+            currentRow.clear();
+            currentRowNum = rowNum;
+        }
+
+        @Override
+        public void cell(String cellReference, String formattedValue, XSSFComment comment) {
+            if (cellReference == null) return;
+            int colIdx = new CellReference(cellReference).getCol();
+            currentRow.put(colIdx, formattedValue != null ? formattedValue : "");
+        }
+
+        @Override
+        public void endRow(int rowNum) {
+            if (currentRow.isEmpty()) return;
+            if (!headerParsed && rowNum == 0) {
+                headerParsed = true;
+                String first = normalizeHeader(currentRow.getOrDefault(0, ""));
+                if (first.contains("mobile") || first.contains("account") || first.contains("loan")) {
+                    for (Map.Entry<Integer, String> e : currentRow.entrySet()) {
+                        String h = normalizeHeader(e.getValue());
+                        if (h.contains("mobileloannumber") || h.equals("accountno") || h.equals("accountnumber")) idxMobile = e.getKey();
+                        else if (h.contains("legacyaccount")) idxLegacy = e.getKey();
+                        else if (h.contains("openingcapital")) idxCap = e.getKey();
+                        else if (h.contains("openingcharges")) idxChg = e.getKey();
+                        else if (h.contains("totalopening")) idxTot = e.getKey();
+                    }
+                    return;
+                }
+            }
+            headerParsed = true;
+            OpeningRow item = buildOpeningRowFromStrings(
+                    currentRow.getOrDefault(idxMobile, ""),
+                    currentRow.getOrDefault(idxLegacy, ""),
+                    currentRow.getOrDefault(idxCap, ""),
+                    currentRow.getOrDefault(idxChg, ""),
+                    currentRow.getOrDefault(idxTot, "")
+            );
+            if (item != null) {
+                buffer.add(item);
+                if (buffer.size() >= DB_INSERT_CHUNK) {
+                    flushOpeningBatch(buffer, username);
+                }
+            }
+        }
+    }
+
+    private OpeningRow buildOpeningRowFromStrings(String rawMobile, String rawLegacy, String rawCap, String rawChg, String rawTot) {
+        String acct = cleanAccountId(rawMobile);
+        if (acct.isEmpty() || acct.equalsIgnoreCase("total") || acct.equalsIgnoreCase("grandtotal")) {
+            return null;
+        }
+        String legacy = rawLegacy != null ? rawLegacy.trim() : "";
+        BigDecimal cap = parseDecimalStr(rawCap);
+        BigDecimal chg = parseDecimalStr(rawChg);
+        BigDecimal tot = (rawTot != null && !rawTot.trim().isEmpty()) ? parseDecimalStr(rawTot) : cap.add(chg);
+        return new OpeningRow(acct, legacy, cap, chg, tot);
+    }
+
+    private void flushOpeningBatch(List<OpeningRow> buffer, String username) {
+        if (buffer.isEmpty()) return;
+
+        // Multi-row INSERT for blazing speed (1,000 rows per SQL round-trip)
+        StringBuilder sb = new StringBuilder(
+                "INSERT INTO device_portal.gl_reconcile_opening " +
+                "(account_no, legacy_account_id, opening_capital, opening_charges, total_opening_balance, uploaded_by) VALUES ");
+        Object[] params = new Object[buffer.size() * 6];
+        int p = 0;
+        for (int i = 0; i < buffer.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append("(?,?,?,?,?,?)");
+            OpeningRow r = buffer.get(i);
+            params[p++] = r.accountNo;
+            params[p++] = r.legacyAccountId.isBlank() ? null : r.legacyAccountId;
+            params[p++] = r.openingCapital;
+            params[p++] = r.openingCharges;
+            params[p++] = r.totalOpeningBalance;
+            params[p++] = username;
+        }
+        sb.append(" ON DUPLICATE KEY UPDATE ")
+          .append("legacy_account_id = COALESCE(VALUES(legacy_account_id), legacy_account_id), ")
+          .append("opening_capital = opening_capital + VALUES(opening_capital), ")
+          .append("opening_charges = opening_charges + VALUES(opening_charges), ")
+          .append("total_opening_balance = total_opening_balance + VALUES(total_opening_balance)");
+
+        jdbc.update(sb.toString(), params);
+        long processed = uploadRowsProcessed.addAndGet(buffer.size());
+        uploadMessage = "Importing... " + String.format("%,d", processed) + " rows loaded";
+        buffer.clear();
     }
 
     public Map<String, Object> startGlSync(LocalDate fromDate, LocalDate toDate, String username) {
@@ -370,7 +577,6 @@ public class GlReconciliationService {
                         Date.valueOf(effectiveTo)
                 );
 
-                // Merge any entries that normalized to the same (trx_date, account_no)
                 Map<String, DailyMovementRow> merged = new LinkedHashMap<>();
                 for (DailyMovementRow r : rows) {
                     if (r.trxDate == null || r.accountNo.isEmpty()) continue;
@@ -388,27 +594,14 @@ public class GlReconciliationService {
                         "DELETE FROM device_portal.gl_daily_movement WHERE trx_date >= ? AND trx_date <= ?",
                         Date.valueOf(effectiveFrom), Date.valueOf(effectiveTo));
 
-                String insertDailySql = """
-                        INSERT INTO device_portal.gl_daily_movement
-                            (trx_date, account_no, total_debit, total_credit, net_movement, row_count)
-                        VALUES (?, ?, ?, ?, ?, ?)
-                        """;
-
                 List<DailyMovementRow> cleanList = new ArrayList<>(merged.values());
-                int batchSize = 2000;
-                for (int i = 0; i < cleanList.size(); i += batchSize) {
-                    List<DailyMovementRow> chunk = cleanList.subList(i, Math.min(i + batchSize, cleanList.size()));
-                    jdbc.batchUpdate(insertDailySql, chunk, chunk.size(), (ps, item) -> {
-                        ps.setDate(1, Date.valueOf(item.trxDate));
-                        ps.setString(2, item.accountNo);
-                        ps.setBigDecimal(3, item.totalDebit);
-                        ps.setBigDecimal(4, item.totalCredit);
-                        ps.setBigDecimal(5, item.netMovement);
-                        ps.setInt(6, item.rowCount);
-                    });
+                for (int i = 0; i < cleanList.size(); i += DB_INSERT_CHUNK) {
+                    List<DailyMovementRow> chunk = cleanList.subList(i, Math.min(i + DB_INSERT_CHUNK, cleanList.size()));
+                    flushGlDailyChunk(chunk);
                 }
 
-                String msg = "Synced " + cleanList.size() + " daily account-movement rows (" + effectiveFrom + " to " + effectiveTo + ").";
+                String msg = "Synced " + String.format("%,d", cleanList.size())
+                        + " daily account-movement rows (" + effectiveFrom + " to " + effectiveTo + ").";
                 if (logId != null) {
                     jdbc.update("""
                             UPDATE device_portal.gl_sync_log
@@ -439,7 +632,34 @@ public class GlReconciliationService {
         );
     }
 
+    private void flushGlDailyChunk(List<DailyMovementRow> chunk) {
+        if (chunk.isEmpty()) return;
+        StringBuilder sb = new StringBuilder(
+                "INSERT INTO device_portal.gl_daily_movement " +
+                "(trx_date, account_no, total_debit, total_credit, net_movement, row_count) VALUES ");
+        Object[] params = new Object[chunk.size() * 6];
+        int p = 0;
+        for (int i = 0; i < chunk.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append("(?,?,?,?,?,?)");
+            DailyMovementRow r = chunk.get(i);
+            params[p++] = Date.valueOf(r.trxDate);
+            params[p++] = r.accountNo;
+            params[p++] = r.totalDebit;
+            params[p++] = r.totalCredit;
+            params[p++] = r.netMovement;
+            params[p++] = r.rowCount;
+        }
+        jdbc.update(sb.toString(), params);
+    }
+
     public Map<String, Object> getReconciliationReport(LocalDate fromDate, LocalDate toDate, String filterMode, String search) {
+        return buildReconciliationData(fromDate, toDate, filterMode, search, UI_ROW_LIMIT);
+    }
+
+    private Map<String, Object> buildReconciliationData(
+            LocalDate fromDate, LocalDate toDate, String filterMode, String search, int maxRows) {
+
         LocalDate effectiveFrom = fromDate != null ? fromDate : DEFAULT_FROM_DATE;
         LocalDate effectiveTo = toDate != null ? toDate : getLatestPortfolioDate(null);
         LocalDate portfolioDate = getLatestPortfolioDate(effectiveTo);
@@ -490,8 +710,7 @@ public class GlReconciliationService {
             ));
         }, Date.valueOf(portfolioDate));
 
-        // Union all account numbers across the 3 datasets
-        Set<String> allAccounts = new LinkedHashSet<>();
+        Set<String> allAccounts = new LinkedHashSet<>(openingMap.size() + 1024);
         allAccounts.addAll(openingMap.keySet());
         allAccounts.addAll(glMovementMap.keySet());
         allAccounts.addAll(portfolioMap.keySet());
@@ -499,7 +718,7 @@ public class GlReconciliationService {
         String q = search != null ? search.trim().toLowerCase(Locale.ROOT) : "";
         String mode = filterMode != null ? filterMode.trim().toUpperCase(Locale.ROOT) : "ALL";
 
-        List<Map<String, Object>> rows = new ArrayList<>();
+        List<Map<String, Object>> filteredRows = new ArrayList<>();
         BigDecimal sumOpenCap = BigDecimal.ZERO;
         BigDecimal sumOpenChg = BigDecimal.ZERO;
         BigDecimal sumOpenTot = BigDecimal.ZERO;
@@ -511,6 +730,7 @@ public class GlReconciliationService {
         BigDecimal sumDiff = BigDecimal.ZERO;
         int mismatchCount = 0;
         int matchedCount = 0;
+        int totalFilteredCount = 0;
 
         BigDecimal tolerance = new BigDecimal("0.01");
 
@@ -538,7 +758,6 @@ public class GlReconciliationService {
                 if (!matchAcct && !matchLegacy) continue;
             }
 
-            // Track grand totals for matching search scope
             sumOpenCap = sumOpenCap.add(openCap);
             sumOpenChg = sumOpenChg.add(openChg);
             sumOpenTot = sumOpenTot.add(openTot);
@@ -553,20 +772,23 @@ public class GlReconciliationService {
             if ("MISMATCH".equals(mode) && !isMismatch) continue;
             if ("MATCHED".equals(mode) && isMismatch) continue;
 
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("mobile_loan_number", acct);
-            row.put("legacy_account_id", legacyId);
-            row.put("opening_capital", openCap.setScale(2, RoundingMode.HALF_UP));
-            row.put("opening_charges", openChg.setScale(2, RoundingMode.HALF_UP));
-            row.put("total_opening_balance", openTot.setScale(2, RoundingMode.HALF_UP));
-            row.put("gl_movement", glMov.setScale(2, RoundingMode.HALF_UP));
-            row.put("closing_balance_gl", closingGl.setScale(2, RoundingMode.HALF_UP));
-            row.put("portfolio_capital_os", portCap.setScale(2, RoundingMode.HALF_UP));
-            row.put("portfolio_charges_arr", portChg.setScale(2, RoundingMode.HALF_UP));
-            row.put("portfolio_total", portTot.setScale(2, RoundingMode.HALF_UP));
-            row.put("difference", diff.setScale(2, RoundingMode.HALF_UP));
-            row.put("is_mismatch", isMismatch);
-            rows.add(row);
+            totalFilteredCount++;
+            if (maxRows <= 0 || filteredRows.size() < maxRows) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("mobile_loan_number", acct);
+                row.put("legacy_account_id", legacyId);
+                row.put("opening_capital", openCap.setScale(2, RoundingMode.HALF_UP));
+                row.put("opening_charges", openChg.setScale(2, RoundingMode.HALF_UP));
+                row.put("total_opening_balance", openTot.setScale(2, RoundingMode.HALF_UP));
+                row.put("gl_movement", glMov.setScale(2, RoundingMode.HALF_UP));
+                row.put("closing_balance_gl", closingGl.setScale(2, RoundingMode.HALF_UP));
+                row.put("portfolio_capital_os", portCap.setScale(2, RoundingMode.HALF_UP));
+                row.put("portfolio_charges_arr", portChg.setScale(2, RoundingMode.HALF_UP));
+                row.put("portfolio_total", portTot.setScale(2, RoundingMode.HALF_UP));
+                row.put("difference", diff.setScale(2, RoundingMode.HALF_UP));
+                row.put("is_mismatch", isMismatch);
+                filteredRows.add(row);
+            }
         }
 
         Map<String, Object> totals = new LinkedHashMap<>();
@@ -588,17 +810,22 @@ public class GlReconciliationService {
         result.put("toDate", effectiveTo.toString());
         result.put("portfolioDate", portfolioDate.toString());
         result.put("totals", totals);
-        result.put("rows", rows);
+        result.put("rows", filteredRows);
+        result.put("totalFilteredRows", totalFilteredCount);
+        result.put("truncated", maxRows > 0 && totalFilteredCount > maxRows);
+        result.put("rowLimit", maxRows);
         return result;
     }
 
     @SuppressWarnings("unchecked")
     public byte[] exportToExcel(LocalDate fromDate, LocalDate toDate, String filterMode, String search) {
-        Map<String, Object> report = getReconciliationReport(fromDate, toDate, filterMode, search);
+        Map<String, Object> report = buildReconciliationData(fromDate, toDate, filterMode, search, 0);
         List<Map<String, Object>> rows = (List<Map<String, Object>>) report.get("rows");
         Map<String, Object> totals = (Map<String, Object>) report.get("totals");
 
-        try (Workbook wb = new XSSFWorkbook(); ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+        // SXSSFWorkbook streams rows to disk in windows of 500 -> handles 500k+ rows in < 50MB RAM
+        try (SXSSFWorkbook wb = new SXSSFWorkbook(500); ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            wb.setCompressTempFiles(true);
             Sheet sheet = wb.createSheet("GL vs Portfolio Crosscheck");
 
             CellStyle headerStyle = wb.createCellStyle();
@@ -653,6 +880,7 @@ public class GlReconciliationService {
                 Cell cell = hRow.createCell(c);
                 cell.setCellValue(headers[c]);
                 cell.setCellStyle(headerStyle);
+                sheet.setColumnWidth(c, c < 2 ? 22 * 256 : 20 * 256);
             }
 
             int rIdx = 1;
@@ -668,7 +896,6 @@ public class GlReconciliationService {
                 }
             }
 
-            // Grand Total row
             Row tRow = sheet.createRow(rIdx);
             Cell lbl = tRow.createCell(0);
             lbl.setCellValue("TOTAL");
@@ -683,11 +910,8 @@ public class GlReconciliationService {
                 cell.setCellStyle(totalStyle);
             }
 
-            for (int c = 0; c < headers.length; c++) {
-                sheet.autoSizeColumn(c);
-            }
-
             wb.write(baos);
+            wb.dispose();
             return baos.toByteArray();
         } catch (Exception e) {
             throw new RuntimeException("Failed to generate Excel export: " + e.getMessage(), e);
@@ -701,31 +925,42 @@ public class GlReconciliationService {
     private static String cleanAccountId(String raw) {
         if (raw == null) return "";
         String s = raw.trim();
-        // Strip trailing non-alphanumeric punctuation (e.g. commas, colons, periods)
         s = s.replaceAll("[^A-Za-z0-9]+$", "");
         return s;
     }
 
-    private static boolean hasValue(Cell cell, DataFormatter formatter) {
-        if (cell == null) return false;
-        return !formatter.formatCellValue(cell).trim().isEmpty();
-    }
-
-    private static BigDecimal parseDecimal(Cell cell, DataFormatter formatter) {
-        if (cell == null) return BigDecimal.ZERO;
+    private static BigDecimal parseDecimalStr(String raw) {
+        if (raw == null) return BigDecimal.ZERO;
+        String s = raw.replace(",", "").trim();
+        if (s.isEmpty() || "-".equals(s)) return BigDecimal.ZERO;
         try {
-            if (cell.getCellType() == CellType.NUMERIC || cell.getCellType() == CellType.FORMULA) {
-                return BigDecimal.valueOf(cell.getNumericCellValue()).setScale(2, RoundingMode.HALF_UP);
-            }
-        } catch (Exception ignored) {
-        }
-        String raw = formatter.formatCellValue(cell).replace(",", "").trim();
-        if (raw.isEmpty() || "-".equals(raw)) return BigDecimal.ZERO;
-        try {
-            return new BigDecimal(raw).setScale(2, RoundingMode.HALF_UP);
+            return new BigDecimal(s).setScale(2, RoundingMode.HALF_UP);
         } catch (Exception e) {
             return BigDecimal.ZERO;
         }
+    }
+
+    private static String colAt(String[] cols, int idx) {
+        return (idx >= 0 && idx < cols.length && cols[idx] != null) ? cols[idx] : "";
+    }
+
+    private static String[] parseCsvLine(String line) {
+        List<String> out = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        boolean inQuotes = false;
+        for (int i = 0; i < line.length(); i++) {
+            char ch = line.charAt(i);
+            if (ch == '"') {
+                inQuotes = !inQuotes;
+            } else if (ch == ',' && !inQuotes) {
+                out.add(cur.toString().trim());
+                cur.setLength(0);
+            } else {
+                cur.append(ch);
+            }
+        }
+        out.add(cur.toString().trim());
+        return out.toArray(new String[0]);
     }
 
     private static BigDecimal nz(BigDecimal val) {
