@@ -143,8 +143,8 @@
                                 <div class="col-md-2">
                                     <label class="form-label text-700 fw-semi-bold mb-1 fs--1" for="filterMode">Show Accounts</label>
                                     <select class="form-select form-select-sm" id="filterMode">
+                                        <option value="MISMATCH" selected>Mismatches Only (Diff ≠ 0)</option>
                                         <option value="ALL">All Accounts</option>
-                                        <option value="MISMATCH">Mismatches Only (Diff ≠ 0)</option>
                                         <option value="MATCHED">Matched Only (Diff = 0)</option>
                                     </select>
                                 </div>

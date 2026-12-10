@@ -546,17 +546,27 @@ public class GlReconciliationService {
 
                 String singlePassSql = """
                         SELECT
-                            DATE(trx_date) AS trx_date,
-                            SUBSTRING_INDEX(TRIM(SUBSTRING_INDEX(particulars, 'AccountID -', -1)), ' ', 1) AS account_no,
-                            SUM(COALESCE(debit, 0)) AS total_debit,
-                            SUM(COALESCE(credit, 0)) AS total_credit,
-                            SUM(COALESCE(debit, 0) - COALESCE(credit, 0)) AS net_movement,
+                            parsed_date AS trx_date,
+                            account_no,
+                            SUM(debit_amt) AS total_debit,
+                            SUM(credit_amt) AS total_credit,
+                            SUM(debit_amt - credit_amt) AS net_movement,
                             COUNT(*) AS row_count
-                        FROM cbs.account_statement
-                        WHERE trx_date >= ?
-                          AND trx_date <= ?
-                          AND particulars LIKE '%AccountID -%'
-                        GROUP BY DATE(trx_date), SUBSTRING_INDEX(TRIM(SUBSTRING_INDEX(particulars, 'AccountID -', -1)), ' ', 1)
+                        FROM (
+                            SELECT
+                                COALESCE(
+                                    STR_TO_DATE(REPLACE(TRIM(trx_date), '  ', ' '), '%b %e %Y'),
+                                    STR_TO_DATE(LEFT(TRIM(trx_date), 10), '%Y-%m-%d')
+                                ) AS parsed_date,
+                                SUBSTRING_INDEX(TRIM(SUBSTRING_INDEX(particulars, 'AccountID -', -1)), ' ', 1) AS account_no,
+                                COALESCE(debit, 0) AS debit_amt,
+                                COALESCE(credit, 0) AS credit_amt
+                            FROM cbs.account_statement
+                            WHERE particulars LIKE '%AccountID -%'
+                        ) t
+                        WHERE t.parsed_date >= ?
+                          AND t.parsed_date <= ?
+                        GROUP BY t.parsed_date, t.account_no
                         """;
 
                 List<DailyMovementRow> rows = jdbc.query(

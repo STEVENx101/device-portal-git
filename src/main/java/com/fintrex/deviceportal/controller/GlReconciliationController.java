@@ -82,7 +82,7 @@ public class GlReconciliationController {
         try {
             LocalDate fromDate = parseDate(payload != null ? payload.get("fromDate") : null);
             LocalDate toDate = parseDate(payload != null ? payload.get("toDate") : null);
-            String filterMode = payload != null ? payload.getOrDefault("filterMode", "ALL") : "ALL";
+            String filterMode = payload != null ? payload.getOrDefault("filterMode", "MISMATCH") : "MISMATCH";
             String search = payload != null ? payload.getOrDefault("search", "") : "";
             return ResponseEntity.ok(service.getReconciliationReport(fromDate, toDate, filterMode, search));
         } catch (Exception e) {
@@ -96,7 +96,7 @@ public class GlReconciliationController {
     public ResponseEntity<byte[]> downloadExcel(
             @RequestParam(value = "fromDate", required = false) String fromDateStr,
             @RequestParam(value = "toDate", required = false) String toDateStr,
-            @RequestParam(value = "filterMode", required = false, defaultValue = "ALL") String filterMode,
+            @RequestParam(value = "filterMode", required = false, defaultValue = "MISMATCH") String filterMode,
             @RequestParam(value = "search", required = false, defaultValue = "") String search) {
         LocalDate fromDate = parseDate(fromDateStr);
         LocalDate toDate = parseDate(toDateStr);
