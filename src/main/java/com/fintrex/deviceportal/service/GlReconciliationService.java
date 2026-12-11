@@ -558,11 +558,12 @@ public class GlReconciliationService {
                                     STR_TO_DATE(REPLACE(TRIM(trx_date), '  ', ' '), '%b %e %Y'),
                                     STR_TO_DATE(LEFT(TRIM(trx_date), 10), '%Y-%m-%d')
                                 ) AS parsed_date,
-                                SUBSTRING_INDEX(TRIM(SUBSTRING_INDEX(particulars, 'AccountID -', -1)), ' ', 1) AS account_no,
+                                TRIM(account_no) AS account_no,
                                 COALESCE(debit, 0) AS debit_amt,
                                 COALESCE(credit, 0) AS credit_amt
                             FROM cbs.account_statement
-                            WHERE particulars LIKE '%AccountID -%'
+                            WHERE account_id IS NOT NULL
+                              AND TRIM(account_id) <> ''
                         ) t
                         WHERE t.parsed_date >= ?
                           AND t.parsed_date <= ?
