@@ -1259,6 +1259,13 @@ html.dark .dataTables_wrapper .dataTables_processing::after {
                     <span>Facility Letters</span>
                 </a>
             <% } %>
+
+            <% if (hasGlReconciliation) { %>
+                <a class="nav-item-link" id="nav-gl-reconciliation" href="<%= request.getContextPath() %>/gl-reconciliation">
+                    <span class="fas fa-balance-scale"></span>
+                    <span>GL Crosscheck</span>
+                </a>
+            <% } %>
             
             <% if (hasDeviceFinance) { %>
                 <a class="nav-item-link" id="nav-finance" href="<%= request.getContextPath() %>/mobile">
@@ -1316,11 +1323,6 @@ html.dark .dataTables_wrapper .dataTables_processing::after {
                                 <% if (hasVendorPaymentsReport) { %>
                                 <a href="<%= request.getContextPath() %>/vendor-payments" class="dropdown-item-custom" id="nav-report-vendor-payments">
                                     Vendor Payments
-                                </a>
-                                <% } %>
-                                <% if (hasGlReconciliation) { %>
-                                <a href="<%= request.getContextPath() %>/gl-reconciliation" class="dropdown-item-custom" id="nav-report-gl-reconciliation">
-                                    GL vs Portfolio Crosscheck
                                 </a>
                                 <% } %>
 
@@ -1590,6 +1592,9 @@ html.dark .dataTables_wrapper .dataTables_processing::after {
         } else if (path.includes("facility-letters")) {
             const el = document.getElementById("nav-facility-letters");
             if (el) el.classList.add("active");
+        } else if (path.includes("gl-reconciliation")) {
+            const el = document.getElementById("nav-gl-reconciliation");
+            if (el) el.classList.add("active");
         } else if (path.includes("dashboard")) {
             const el = document.getElementById("nav-dash");
             if (el) el.classList.add("active");
@@ -1612,7 +1617,7 @@ html.dark .dataTables_wrapper .dataTables_processing::after {
                 const item = document.getElementById("nav-payments-approve");
                 if (item) item.classList.add("active");
             }
-        } else if (path.includes("portfolio") || path.includes("gl-reconciliation") || path.includes("client") || path.includes("transaction") || path.includes("vendor-payments") || path.includes("loan-debits-exception") || path.includes("agreement") || path.includes("report-logs") || path.includes("arrears-report") || path.includes("npa-report") || path.includes("nearing-npa-report") || path.includes("duplicate-loans-report") || path.includes("unlock-arrears-report") || path.includes("lock-no-arrears-report") || path.includes("access-logs") || path.includes("permission-logs")) {
+        } else if (path.includes("portfolio") || path.includes("client") || path.includes("transaction") || path.includes("vendor-payments") || path.includes("loan-debits-exception") || path.includes("agreement") || path.includes("report-logs") || path.includes("arrears-report") || path.includes("npa-report") || path.includes("nearing-npa-report") || path.includes("duplicate-loans-report") || path.includes("unlock-arrears-report") || path.includes("lock-no-arrears-report") || path.includes("access-logs") || path.includes("permission-logs")) {
             const group = document.getElementById("nav-reports-group");
             if (group) group.classList.add("open");
             
@@ -1720,11 +1725,6 @@ html.dark .dataTables_wrapper .dataTables_processing::after {
                 const item = document.getElementById("nav-report-low-balance");
                 if (item) item.classList.add("active");
                 const sub = document.getElementById("submenu-exception");
-                if (sub) sub.classList.add("open");
-            } else if (path.includes("gl-reconciliation")) {
-                const item = document.getElementById("nav-report-gl-reconciliation");
-                if (item) item.classList.add("active");
-                const sub = document.getElementById("submenu-general");
                 if (sub) sub.classList.add("open");
             }
         }
