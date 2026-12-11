@@ -85,11 +85,32 @@
                 border-radius: 999px;
                 font-weight: 600;
             }
+            #tableGlRecon {
+                width: 100% !important;
+                table-layout: auto;
+            }
+            #tableGlRecon thead th {
+                white-space: normal !important;
+                line-height: 1.2 !important;
+                font-size: 0.67rem !important;
+                letter-spacing: 0.02em !important;
+                padding: 6px 14px 6px 5px !important;
+                vertical-align: middle !important;
+            }
+            #tableGlRecon tbody td {
+                padding: 5px 5px !important;
+                font-size: 0.74rem !important;
+                white-space: nowrap;
+                font-variant-numeric: tabular-nums;
+            }
             #tableGlRecon tfoot th {
                 background-color: #f1f5f9 !important;
                 font-weight: 800 !important;
                 border-top: 2px solid #cbd5e1 !important;
-                font-size: 0.78rem !important;
+                font-size: 0.73rem !important;
+                padding: 6px 5px !important;
+                white-space: nowrap;
+                font-variant-numeric: tabular-nums;
             }
         </style>
     </head>
@@ -212,21 +233,21 @@
 
                     <!-- Crosscheck Table -->
                     <div class="card glass-card mb-3">
-                        <div class="card-body p-3">
+                        <div class="card-body p-2">
                             <div class="table-responsive scrollbar">
                                 <table class="table table-hover table-striped align-middle mb-0 w-100 fs--1" id="tableGlRecon">
                                     <thead class="bg-200 text-900">
                                         <tr>
-                                            <th>Mobile Loan Number</th>
-                                            <th>LegacyAccountID</th>
-                                            <th class="text-end">Opening Capital Outstanding</th>
-                                            <th class="text-end">Opening Charges Arrears</th>
-                                            <th class="text-end">Total Opening Balance</th>
-                                            <th class="text-end">GL Movement</th>
-                                            <th class="text-end">Closing Balance GL</th>
-                                            <th class="text-end">Capital Outstanding (Portfolio)</th>
-                                            <th class="text-end">Charges Arrears (Portfolio)</th>
-                                            <th class="text-end">Capital O/S + Charges Arrears</th>
+                                            <th>Mobile Loan<br>Number</th>
+                                            <th>Legacy<br>Account ID</th>
+                                            <th class="text-end">Opening<br>Capital O/S</th>
+                                            <th class="text-end">Opening<br>Charges Arr.</th>
+                                            <th class="text-end">Total Opening<br>Balance</th>
+                                            <th class="text-end">GL<br>Movement</th>
+                                            <th class="text-end">Closing<br>Balance GL</th>
+                                            <th class="text-end">Capital O/S<br>(Portfolio)</th>
+                                            <th class="text-end">Charges Arr.<br>(Portfolio)</th>
+                                            <th class="text-end">Capital O/S +<br>Charges Arr.</th>
                                             <th class="text-end">Difference</th>
                                         </tr>
                                     </thead>
