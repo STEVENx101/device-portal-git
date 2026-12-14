@@ -1,6 +1,6 @@
 package com.fintrex.deviceportal.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
@@ -20,7 +20,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.text.DecimalFormat;
-import java.text.NumberFormat;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -117,6 +116,12 @@ public class FacilityLetterService {
 
     private void ensureDatabaseTablesAndSeed() {
         try {
+            // Remove legacy temporary table if it exists
+            try {
+                primaryJdbc.execute("DROP TABLE IF EXISTS cbs.facility_letter_data");
+            } catch (Exception ignored) {
+            }
+
             primaryJdbc.execute("""
                     CREATE TABLE IF NOT EXISTS device_portal.letter_template (
                         id INT AUTO_INCREMENT PRIMARY KEY,
@@ -130,90 +135,39 @@ public class FacilityLetterService {
                     """);
 
             primaryJdbc.execute("""
-                    CREATE TABLE IF NOT EXISTS cbs.facility_letter_data (
-                        id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                        product_category VARCHAR(20) NOT NULL DEFAULT '2W',
-                        product_id VARCHAR(60) NOT NULL,
-                        product_name VARCHAR(150) NOT NULL,
-                        lease_code VARCHAR(80) NOT NULL,
-                        agreement_no VARCHAR(100) DEFAULT NULL,
-                        application_no VARCHAR(100) DEFAULT NULL,
-                        status VARCHAR(50) NOT NULL DEFAULT 'ACTIVE',
-
-                        customer_short_name VARCHAR(200) DEFAULT NULL,
-                        customer_full_name VARCHAR(255) DEFAULT NULL,
-                        customer_nic VARCHAR(30) DEFAULT NULL,
-                        customer_address TEXT DEFAULT NULL,
-                        customer_address_l1 VARCHAR(200) DEFAULT NULL,
-                        customer_address_l2 VARCHAR(200) DEFAULT NULL,
-                        customer_address_l3 VARCHAR(150) DEFAULT NULL,
-
-                        co_borrower_short_name VARCHAR(200) DEFAULT NULL,
-                        co_borrower_full_name VARCHAR(255) DEFAULT NULL,
-                        co_borrower_nic VARCHAR(30) DEFAULT NULL,
-                        co_borrower_address TEXT DEFAULT NULL,
-                        co_borrower_address_l1 VARCHAR(200) DEFAULT NULL,
-                        co_borrower_address_l2 VARCHAR(200) DEFAULT NULL,
-                        co_borrower_address_l3 VARCHAR(150) DEFAULT NULL,
-
-                        registration_no VARCHAR(60) DEFAULT NULL,
-                        chassis_no VARCHAR(100) DEFAULT NULL,
-                        engine_no VARCHAR(100) DEFAULT NULL,
-                        asset_make VARCHAR(100) DEFAULT NULL,
-                        asset_model VARCHAR(100) DEFAULT NULL,
-                        make_model VARCHAR(200) DEFAULT NULL,
-                        yom VARCHAR(20) DEFAULT NULL,
-
-                        vendor_name VARCHAR(200) DEFAULT NULL,
-                        vendor_nic VARCHAR(30) DEFAULT NULL,
-                        vendor_address TEXT DEFAULT NULL,
-
-                        facility_amount DECIMAL(18,2) DEFAULT NULL,
-                        tenor INT DEFAULT NULL,
-                        interest_rate DECIMAL(8,4) DEFAULT NULL,
-                        total_upfront_charges DECIMAL(18,2) DEFAULT NULL,
-                        facility_activation_date DATE DEFAULT NULL,
-                        rental_start_date DATE DEFAULT NULL,
-                        rental_end_date DATE DEFAULT NULL,
-                        payment_schedule_text TEXT DEFAULT NULL,
-
-                        insurance_company VARCHAR(200) DEFAULT NULL,
-                        insurance_policy_no VARCHAR(100) DEFAULT NULL,
-
-                        guarantor1_name VARCHAR(200) DEFAULT NULL,
-                        guarantor1_nic VARCHAR(30) DEFAULT NULL,
-                        guarantor1_address TEXT DEFAULT NULL,
-                        guarantor2_name VARCHAR(200) DEFAULT NULL,
-                        guarantor2_nic VARCHAR(30) DEFAULT NULL,
-                        guarantor2_address TEXT DEFAULT NULL,
-                        guarantor3_name VARCHAR(200) DEFAULT NULL,
-                        guarantor3_nic VARCHAR(30) DEFAULT NULL,
-                        guarantor3_address TEXT DEFAULT NULL,
-
-                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-                        KEY idx_fld_cat_prod (product_category, product_id),
-                        KEY idx_fld_lease_code (lease_code),
-                        KEY idx_fld_agreement_no (agreement_no)
-                    )
-                    """);
-
-            primaryJdbc.execute("""
                     CREATE TABLE IF NOT EXISTS device_portal.letter_print_log (
                         id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                        product_category VARCHAR(30),
-                        product_id VARCHAR(60),
-                        product_name VARCHAR(150),
+                        product_category VARCHAR(30) DEFAULT NULL,
+                        product_id VARCHAR(60) DEFAULT NULL,
+                        product_name VARCHAR(150) DEFAULT NULL,
                         letter_name VARCHAR(150) NOT NULL,
-                        lease_id VARCHAR(60),
-                        agreement_no VARCHAR(100),
-                        customer_name VARCHAR(255),
+                        letter_file_name VARCHAR(200) DEFAULT NULL,
+                        font_size INT NOT NULL DEFAULT 10,
+                        lease_id VARCHAR(60) DEFAULT NULL,
+                        agreement_no VARCHAR(100) DEFAULT NULL,
+                        customer_name VARCHAR(255) DEFAULT NULL,
+                        customer_nic VARCHAR(40) DEFAULT NULL,
+                        facility_amount DECIMAL(18,2) DEFAULT NULL,
                         letter_type VARCHAR(50) NOT NULL,
                         output_format VARCHAR(10) NOT NULL DEFAULT 'PDF',
-                        generated_by VARCHAR(100),
+                        placeholders_json LONGTEXT DEFAULT NULL,
+                        reprint_count INT NOT NULL DEFAULT 0,
+                        last_reprinted_by VARCHAR(100) DEFAULT NULL,
+                        last_reprinted_at TIMESTAMP NULL DEFAULT NULL,
+                        generated_by VARCHAR(100) DEFAULT NULL,
                         generated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
                     """);
+
+            // Safely add new columns if letter_print_log already existed from an earlier version
+            ensureColumn("device_portal", "letter_print_log", "letter_file_name", "VARCHAR(200) DEFAULT NULL");
+            ensureColumn("device_portal", "letter_print_log", "font_size", "INT NOT NULL DEFAULT 10");
+            ensureColumn("device_portal", "letter_print_log", "customer_nic", "VARCHAR(40) DEFAULT NULL");
+            ensureColumn("device_portal", "letter_print_log", "facility_amount", "DECIMAL(18,2) DEFAULT NULL");
+            ensureColumn("device_portal", "letter_print_log", "placeholders_json", "LONGTEXT DEFAULT NULL");
+            ensureColumn("device_portal", "letter_print_log", "reprint_count", "INT NOT NULL DEFAULT 0");
+            ensureColumn("device_portal", "letter_print_log", "last_reprinted_by", "VARCHAR(100) DEFAULT NULL");
+            ensureColumn("device_portal", "letter_print_log", "last_reprinted_at", "TIMESTAMP NULL DEFAULT NULL");
 
             for (LetterSeed seed : DEFAULT_LETTERS) {
                 primaryJdbc.update("""
@@ -224,6 +178,20 @@ public class FacilityLetterService {
             }
         } catch (Exception e) {
             log.warn("Unable to initialize facility letter tables: {}", e.getMessage());
+        }
+    }
+
+    private void ensureColumn(String schema, String table, String column, String definition) {
+        try {
+            Integer cnt = primaryJdbc.queryForObject("""
+                    SELECT COUNT(*) FROM information_schema.COLUMNS
+                    WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?
+                    """, Integer.class, schema, table, column);
+            if (cnt != null && cnt == 0) {
+                primaryJdbc.execute("ALTER TABLE " + schema + "." + table + " ADD COLUMN " + column + " " + definition);
+            }
+        } catch (Exception e) {
+            log.debug("Column check/add skipped for {}.{}.{}: {}", schema, table, column, e.getMessage());
         }
     }
 
@@ -251,15 +219,7 @@ public class FacilityLetterService {
         }
     }
 
-    public List<Map<String, Object>> getLetterTemplates(String category) {
-        if (category != null && !category.isBlank() && !"ALL".equalsIgnoreCase(category)) {
-            return primaryJdbc.queryForList("""
-                    SELECT id, letter_name, file_name, product_category, font_size
-                    FROM device_portal.letter_template
-                    WHERE is_active = 1 AND (product_category = 'ALL' OR product_category = ?)
-                    ORDER BY letter_name ASC
-                    """, category.trim());
-        }
+    public List<Map<String, Object>> getLetterTemplates() {
         return primaryJdbc.queryForList("""
                 SELECT id, letter_name, file_name, product_category, font_size
                 FROM device_portal.letter_template
@@ -268,64 +228,96 @@ public class FacilityLetterService {
                 """);
     }
 
-    public List<Map<String, Object>> searchProducts(String category, String query) {
+    /**
+     * Fetches distinct lending products present in cbs.loan matched with cbs.product.code_val (is_lending = 1).
+     */
+    public List<Map<String, Object>> searchProducts(String query) {
         String sql = """
-                SELECT COALESCE(CAST(code_val AS CHAR), product_code) AS `value`,
-                       product_name AS `text`
-                FROM cbs.product
-                WHERE is_active = 1
-                  AND ((:category = '' AND UPPER(product_code) IN ('2W', '3W', '4W'))
-                       OR UPPER(product_code) = UPPER(:category))
-                  AND (:q = '' OR product_name LIKE :qLike OR product_code LIKE :qLike)
-                ORDER BY COALESCE(display_order, 9999) ASC, product_name ASC
+                SELECT DISTINCT
+                       CAST(pr.code_val AS CHAR) AS `value`,
+                       pr.product_name AS `text`
+                FROM cbs.loan l
+                JOIN cbs.product pr
+                    ON CAST(l.product AS UNSIGNED) = pr.code_val
+                WHERE pr.is_lending = 1
+                  AND pr.is_active = 1
+                  AND (:q = '' OR pr.product_name LIKE :qLike OR pr.product_code LIKE :qLike)
+                ORDER BY COALESCE(pr.display_order, 9999) ASC, pr.product_name ASC
                 LIMIT 200
                 """;
         String q = query == null ? "" : query.trim();
         MapSqlParameterSource params = new MapSqlParameterSource()
-                .addValue("category", category == null ? "" : category.trim())
                 .addValue("q", q)
                 .addValue("qLike", "%" + q + "%");
         return primaryNamedJdbc.queryForList(sql, params);
     }
 
-    public List<Map<String, Object>> searchLeases(String productId, String productName, String query) {
+    /**
+     * Fetches loans from cbs.loan for the selected lending product (matched via cbs.product.code_val).
+     */
+    public List<Map<String, Object>> searchLeases(String productId, String query) {
         String q = query == null ? "" : query.trim();
         String pId = productId == null ? "" : productId.trim();
-        String pName = productName == null ? "" : productName.trim();
         String sql = """
-                SELECT id AS `value`,
-                       CONCAT(COALESCE(NULLIF(agreement_no, ''), lease_code),
-                              CASE WHEN COALESCE(customer_short_name, customer_full_name, '') <> ''
-                                   THEN CONCAT(' — ', COALESCE(customer_short_name, customer_full_name))
-                                   ELSE '' END) AS `text`
-                FROM cbs.facility_letter_data
-                WHERE (product_id = :product OR (:productName <> '' AND product_name = :productName))
-                  AND (:q = '' OR lease_code LIKE :qLike OR agreement_no LIKE :qLike OR customer_full_name LIKE :qLike)
+                SELECT l.account_no AS `value`,
+                       CONCAT(
+                           COALESCE(NULLIF(TRIM(l.legacy_account_no), ''), l.account_no),
+                           CASE WHEN COALESCE(NULLIF(TRIM(cust.short_name), ''), NULLIF(TRIM(cust.full_name), ''), '') <> ''
+                                THEN CONCAT(' — ', COALESCE(NULLIF(TRIM(cust.short_name), ''), TRIM(cust.full_name)))
+                                ELSE '' END
+                       ) AS `text`
+                FROM cbs.loan l
+                JOIN cbs.product pr
+                    ON CAST(l.product AS UNSIGNED) = pr.code_val
+                LEFT JOIN cbs.client cust
+                    ON cust.client_code = l.client
+                WHERE pr.is_lending = 1
+                  AND (:product = '' OR CAST(l.product AS UNSIGNED) = CAST(:product AS UNSIGNED))
+                  AND (:q = ''
+                       OR l.account_no LIKE :qLike
+                       OR l.legacy_account_no LIKE :qLike
+                       OR l.application_no LIKE :qLike
+                       OR cust.full_name LIKE :qLike
+                       OR cust.short_name LIKE :qLike
+                       OR cust.id_no LIKE :qLike)
+                ORDER BY l.start_date DESC, l.account_no DESC
+                LIMIT 150
+                """;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("product", pId)
+                .addValue("q", q)
+                .addValue("qLike", "%" + q + "%");
+        return primaryNamedJdbc.queryForList(sql, params);
+    }
+
+    public List<Map<String, Object>> getRecentPrintLogs(String query) {
+        String q = query == null ? "" : query.trim();
+        String sql = """
+                SELECT id, product_id, product_name, letter_name, letter_file_name,
+                       lease_id, agreement_no, customer_name, customer_nic, facility_amount,
+                       letter_type, output_format, generated_by, reprint_count,
+                       last_reprinted_by,
+                       DATE_FORMAT(generated_at, '%Y-%m-%d %H:%i') AS generated_at,
+                       DATE_FORMAT(last_reprinted_at, '%Y-%m-%d %H:%i') AS last_reprinted_at
+                FROM device_portal.letter_print_log
+                WHERE (:q = ''
+                       OR agreement_no LIKE :qLike
+                       OR lease_id LIKE :qLike
+                       OR customer_name LIKE :qLike
+                       OR customer_nic LIKE :qLike
+                       OR letter_name LIKE :qLike
+                       OR product_name LIKE :qLike)
                 ORDER BY id DESC
                 LIMIT 100
                 """;
         MapSqlParameterSource params = new MapSqlParameterSource()
-                .addValue("product", pId)
-                .addValue("productName", pName)
                 .addValue("q", q)
                 .addValue("qLike", "%" + q + "%");
         return primaryNamedJdbc.queryForList(sql, params);
     }
 
-    public List<Map<String, Object>> getRecentPrintLogs() {
-        return primaryJdbc.queryForList("""
-                SELECT id, product_category, product_name, letter_name, agreement_no,
-                       customer_name, letter_type, output_format, generated_by,
-                       DATE_FORMAT(generated_at, '%Y-%m-%d %H:%i') AS generated_at
-                FROM device_portal.letter_print_log
-                ORDER BY id DESC
-                LIMIT 30
-                """);
-    }
-
     public GeneratedLetter generateLetter(
-            String leaseId,
-            String productCategory,
+            String accountNo,
             String productId,
             String productName,
             String letterFileName,
@@ -345,28 +337,36 @@ public class FacilityLetterService {
         String resolvedFileName = String.valueOf(templateMeta.get("file_name"));
         int fontSize = ((Number) templateMeta.get("font_size")).intValue();
 
-        Path templatePath = getTemplatesDirectory().resolve(resolvedFileName + ".docx").normalize();
-        if (!templatePath.startsWith(getTemplatesDirectory()) || !Files.exists(templatePath)) {
-            throw new IllegalArgumentException("Template file missing in Tomcat letters directory: " + resolvedFileName + ".docx");
-        }
-
+        Path templatePath = resolveTemplatePath(resolvedFileName);
         LetterDocumentEngine.RenderMode mode = LetterDocumentEngine.RenderMode.fromString(letterType);
-        boolean isDocFormatBlank = (leaseId == null || leaseId.isBlank()) && mode == LetterDocumentEngine.RenderMode.DOC_FORMAT;
+        boolean isDocFormatBlank = (accountNo == null || accountNo.isBlank()) && mode == LetterDocumentEngine.RenderMode.DOC_FORMAT;
 
         Map<String, String> placeholders;
         String cusFullName = "Document Template";
+        String cusNic = "";
         String agreementNo = "-";
+        BigDecimal facilityAmount = null;
+        String resolvedProductId = productId;
+        String resolvedProductName = productName;
 
         if (isDocFormatBlank) {
             placeholders = buildBlankPlaceholders();
         } else {
-            if (leaseId == null || leaseId.isBlank()) {
+            if (accountNo == null || accountNo.isBlank()) {
                 throw new IllegalArgumentException("Please select an Agreement No.");
             }
-            PlaceholderResult loaded = loadLeasePlaceholders(leaseId.trim(), displayName);
+            PlaceholderResult loaded = loadLeasePlaceholders(accountNo.trim(), displayName);
             placeholders = loaded.placeholders();
             cusFullName = loaded.cusFullName().isBlank() ? "Customer" : loaded.cusFullName();
+            cusNic = loaded.cusNic();
             agreementNo = loaded.agreementNo();
+            facilityAmount = loaded.facilityAmount();
+            if ((resolvedProductId == null || resolvedProductId.isBlank()) && !loaded.productId().isBlank()) {
+                resolvedProductId = loaded.productId();
+            }
+            if ((resolvedProductName == null || resolvedProductName.isBlank()) && !loaded.productName().isBlank()) {
+                resolvedProductName = loaded.productName();
+            }
         }
 
         boolean isDocx = "DOCX".equalsIgnoreCase(outputFormat);
@@ -381,14 +381,17 @@ public class FacilityLetterService {
                 : "application/pdf";
 
         try {
+            String placeholdersJson = MAPPER.writeValueAsString(placeholders);
             primaryJdbc.update("""
                     INSERT INTO device_portal.letter_print_log
-                        (product_category, product_id, product_name, letter_name, lease_id,
-                         agreement_no, customer_name, letter_type, output_format, generated_by)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (product_id, product_name, letter_name, letter_file_name, font_size,
+                         lease_id, agreement_no, customer_name, customer_nic, facility_amount,
+                         letter_type, output_format, placeholders_json, generated_by)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    productCategory, productId, productName, displayName, leaseId,
-                    agreementNo, cusFullName, mode.name(), isDocx ? "DOCX" : "PDF", username);
+                    resolvedProductId, resolvedProductName, displayName, resolvedFileName, fontSize,
+                    accountNo, agreementNo, cusFullName, cusNic, facilityAmount,
+                    mode.name(), isDocx ? "DOCX" : "PDF", placeholdersJson, username);
         } catch (Exception e) {
             log.warn("Unable to write letter_print_log: {}", e.getMessage());
         }
@@ -396,117 +399,249 @@ public class FacilityLetterService {
         return new GeneratedLetter(bytes, downloadName, contentType);
     }
 
-    private record PlaceholderResult(Map<String, String> placeholders, String cusFullName, String agreementNo) {}
+    /**
+     * Reprints a previously generated letter directly from device_portal.letter_print_log
+     * using its saved placeholder snapshot (or re-fetching from cbs.loan for older logs).
+     */
+    public GeneratedLetter reprintLetter(long logId, String outputFormatOverride, String username) {
+        Map<String, Object> record = primaryJdbc.queryForList("""
+                SELECT id, letter_name, letter_file_name, font_size, lease_id, agreement_no,
+                       customer_name, letter_type, output_format, placeholders_json
+                FROM device_portal.letter_print_log
+                WHERE id = ?
+                LIMIT 1
+                """, logId).stream().findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Letter log record not found: #" + logId));
 
-    private PlaceholderResult loadLeasePlaceholders(String leaseId, String letterDisplayName) {
-        MapSqlParameterSource params = new MapSqlParameterSource().addValue("id", leaseId);
-        List<Map<String, Object>> rows = primaryNamedJdbc.queryForList(
-                "SELECT * FROM cbs.facility_letter_data WHERE id = :id LIMIT 1", params);
+        String displayName = str(record.get("letter_name"));
+        String fileName = str(record.get("letter_file_name"));
+        int fontSize = record.get("font_size") instanceof Number n ? n.intValue() : 10;
+
+        if (fileName.isBlank()) {
+            Map<String, Object> tmpl = primaryJdbc.queryForList("""
+                    SELECT file_name, font_size FROM device_portal.letter_template
+                    WHERE letter_name = ? LIMIT 1
+                    """, displayName).stream().findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("Template not found for letter: " + displayName));
+            fileName = str(tmpl.get("file_name"));
+            if (tmpl.get("font_size") instanceof Number n) fontSize = n.intValue();
+        }
+
+        Path templatePath = resolveTemplatePath(fileName);
+        LetterDocumentEngine.RenderMode mode = LetterDocumentEngine.RenderMode.fromString(str(record.get("letter_type")));
+        String fmt = (outputFormatOverride != null && !outputFormatOverride.isBlank())
+                ? outputFormatOverride.trim().toUpperCase(Locale.ROOT)
+                : str(record.get("output_format"));
+        boolean isDocx = "DOCX".equalsIgnoreCase(fmt);
+
+        Map<String, String> placeholders = null;
+        String json = str(record.get("placeholders_json"));
+        if (!json.isBlank()) {
+            try {
+                placeholders = MAPPER.readValue(json, new TypeReference<Map<String, String>>() {});
+            } catch (Exception e) {
+                log.warn("Unable to parse saved placeholders_json for log #{}: {}", logId, e.getMessage());
+            }
+        }
+
+        if (placeholders == null) {
+            String leaseId = str(record.get("lease_id"));
+            if (!leaseId.isBlank()) {
+                placeholders = loadLeasePlaceholders(leaseId, displayName).placeholders();
+            } else {
+                placeholders = buildBlankPlaceholders();
+            }
+        }
+
+        byte[] bytes = isDocx
+                ? documentEngine.generateDocx(templatePath, placeholders, mode)
+                : documentEngine.generatePdf(templatePath, placeholders, mode, fontSize);
+
+        try {
+            primaryJdbc.update("""
+                    UPDATE device_portal.letter_print_log
+                    SET reprint_count = COALESCE(reprint_count, 0) + 1,
+                        last_reprinted_by = ?,
+                        last_reprinted_at = NOW()
+                    WHERE id = ?
+                    """, username, logId);
+        } catch (Exception e) {
+            log.warn("Unable to update reprint counter for log #{}: {}", logId, e.getMessage());
+        }
+
+        String cusFullName = str(record.get("customer_name"));
+        if (cusFullName.isBlank()) cusFullName = "Customer";
+        String safeFileBase = (displayName + " - " + cusFullName + " (Reprint)").replaceAll("[\\\\/:*?\"<>|]", "_");
+        String downloadName = safeFileBase + (isDocx ? ".docx" : ".pdf");
+        String contentType = isDocx
+                ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                : "application/pdf";
+
+        return new GeneratedLetter(bytes, downloadName, contentType);
+    }
+
+    private Path resolveTemplatePath(String resolvedFileName) {
+        Path templatePath = getTemplatesDirectory().resolve(resolvedFileName + ".docx").normalize();
+        if (!templatePath.startsWith(getTemplatesDirectory()) || !Files.exists(templatePath)) {
+            throw new IllegalArgumentException("Template file missing in Tomcat letters directory: " + resolvedFileName + ".docx");
+        }
+        return templatePath;
+    }
+
+    private record PlaceholderResult(
+            Map<String, String> placeholders,
+            String cusFullName,
+            String cusNic,
+            String agreementNo,
+            BigDecimal facilityAmount,
+            String productId,
+            String productName) {}
+
+    private PlaceholderResult loadLeasePlaceholders(String accountNo, String letterDisplayName) {
+        String sql = """
+                SELECT
+                    l.account_no,
+                    l.legacy_account_no,
+                    l.application_no,
+                    l.product,
+                    l.start_date,
+                    l.maturity_date,
+                    l.disbursed_date,
+                    l.loan_amount,
+                    l.rate,
+                    l.period,
+                    l.rental,
+                    l.due_day,
+                    l.security,
+                    pr.code_val AS product_code_val,
+                    pr.product_name,
+                    cust.full_name AS customer_full_name,
+                    cust.short_name AS customer_short_name,
+                    cust.id_no AS customer_nic,
+                    cust.address AS customer_address,
+                    g1.full_name AS guarantor1_name,
+                    g1.id_no AS guarantor1_nic,
+                    g1.address AS guarantor1_address,
+                    g2.full_name AS guarantor2_name,
+                    g2.id_no AS guarantor2_nic,
+                    g2.address AS guarantor2_address,
+                    g3.full_name AS guarantor3_name,
+                    g3.id_no AS guarantor3_nic,
+                    g3.address AS guarantor3_address,
+                    v.name AS vendor_name
+                FROM cbs.loan l
+                LEFT JOIN cbs.product pr
+                    ON CAST(l.product AS UNSIGNED) = pr.code_val
+                LEFT JOIN cbs.client cust
+                    ON cust.client_code = l.client
+                LEFT JOIN cbs.client g1
+                    ON g1.client_code = l.guarantor1
+                LEFT JOIN cbs.client g2
+                    ON g2.client_code = l.guarantor2
+                LEFT JOIN cbs.client g3
+                    ON g3.client_code = l.guarantor3
+                LEFT JOIN cbs.vendor v
+                    ON l.vendor = v.code
+                WHERE l.account_no = :acct OR l.legacy_account_no = :acct
+                LIMIT 1
+                """;
+        MapSqlParameterSource params = new MapSqlParameterSource().addValue("acct", accountNo);
+        List<Map<String, Object>> rows = primaryNamedJdbc.queryForList(sql, params);
 
         if (rows.isEmpty()) {
-            throw new IllegalArgumentException("No facility record found in cbs.facility_letter_data for ID: " + leaseId);
+            throw new IllegalArgumentException("No loan record found in cbs.loan for account: " + accountNo);
         }
         Map<String, Object> r = rows.get(0);
 
         String cusFullName = str(r.get("customer_full_name"));
         String cusShortName = str(r.get("customer_short_name"));
         if (cusShortName.isBlank()) cusShortName = cusFullName;
-
-        String cusL1 = str(r.get("customer_address_l1"));
-        String cusL2 = str(r.get("customer_address_l2"));
-        String cusL3 = str(r.get("customer_address_l3"));
+        String cusNic = str(r.get("customer_nic"));
         String cusAddress = str(r.get("customer_address"));
-        if (cusAddress.isBlank()) {
-            cusAddress = joinNonBlank(" ", cusL1, cusL2, cusL3);
-        }
 
-        String coL1 = str(r.get("co_borrower_address_l1"));
-        String coL2 = str(r.get("co_borrower_address_l2"));
-        String coL3 = str(r.get("co_borrower_address_l3"));
-        String coAddress = str(r.get("co_borrower_address"));
-        if (coAddress.isBlank()) {
-            coAddress = joinNonBlank(" ", coL1, coL2, coL3);
-        }
+        String agreementNo = str(r.get("legacy_account_no"));
+        if (agreementNo.isBlank()) agreementNo = str(r.get("account_no"));
 
-        String regNoOnly = str(r.get("registration_no"));
-        String chassisNo = str(r.get("chassis_no"));
-        String regOrChassis = regNoOnly.isBlank() ? chassisNo : regNoOnly;
+        BigDecimal loanAmountBd = toBigDecimal(r.get("loan_amount"));
+        String leaseAmount = formatMoney(r.get("loan_amount"));
+        String interestRate = formatRate(r.get("rate"));
+        String tenor = str(r.get("period"));
+        String rentalFormatted = formatMoney(r.get("rental"));
 
-        String assetMake = str(r.get("asset_make"));
-        String assetModel = str(r.get("asset_model"));
-        String makeModel = str(r.get("make_model"));
-        if (makeModel.isBlank()) {
-            makeModel = joinNonBlank(" ", assetMake, assetModel);
-        }
-
-        String leaseAmount = formatMoney(r.get("facility_amount"));
-        String upfrontCharges = formatMoney(r.get("total_upfront_charges"));
-        String interestRate = formatRate(r.get("interest_rate"));
-        String agreementNo = str(r.get("agreement_no"));
-        if (agreementNo.isBlank()) agreementNo = str(r.get("lease_code"));
-
-        String actDate = str(r.get("facility_activation_date"));
+        String actDate = str(r.get("disbursed_date"));
+        if (actDate.isBlank()) actDate = str(r.get("start_date"));
         String actDateWord = formatActivationDateWords(actDate);
 
-        String rentalStartDate = str(r.get("rental_start_date"));
-        String rentalEndDate = str(r.get("rental_end_date"));
+        String rentalStartDate = str(r.get("start_date"));
+        String rentalEndDate = str(r.get("maturity_date"));
+
         String dueDate = "";
-        if (!rentalStartDate.isBlank()) {
+        String dueDayRaw = str(r.get("due_day"));
+        if (!dueDayRaw.isBlank()) {
+            try {
+                dueDate = dayWithSuffix(Integer.parseInt(dueDayRaw));
+            } catch (Exception ignored) {
+                dueDate = dueDayRaw;
+            }
+        } else if (!rentalStartDate.isBlank()) {
             try {
                 dueDate = dayWithSuffix(LocalDate.parse(rentalStartDate.substring(0, 10)).getDayOfMonth());
             } catch (Exception ignored) {
             }
         }
 
-        String tblData = formatInstallmentSchedule(str(r.get("payment_schedule_text")));
+        String tblData = "";
+        if (!tenor.isBlank() && !rentalFormatted.isBlank()) {
+            tblData = tenor + " Monthly Rentals of LKR " + rentalFormatted;
+        }
+
+        String securityVal = str(r.get("security"));
 
         Map<String, String> p = new HashMap<>();
         p.put("cShortName", cusShortName);
         p.put("cFullName", cusFullName);
         p.put("cAddress", cusAddress);
-        p.put("nicNo", padRight13(str(r.get("customer_nic"))));
+        p.put("nicNo", padRight13(cusNic));
 
-        boolean isRmv = "RMV No Objection Letter".equalsIgnoreCase(letterDisplayName);
-        p.put("regNo", isRmv ? regNoOnly : regOrChassis);
-        p.put("chassisNo", chassisNo);
-        p.put("vendorName", str(r.get("vendor_name")));
-        p.put("vendorAddress", str(r.get("vendor_address")));
-        p.put("vendorNic", str(r.get("vendor_nic")));
-        p.put("makeModel", makeModel);
-        p.put("astMake", nonBlankOrSpace(assetMake));
-        p.put("mdel", nonBlankOrSpace(assetModel));
-        p.put("engineNo", str(r.get("engine_no")));
-        p.put("makeYear", str(r.get("yom")));
+        p.put("regNo", securityVal);
+        p.put("chassisNo", " ");
+        p.put("vendorName", nonBlankOrSpace(r.get("vendor_name")));
+        p.put("vendorAddress", " ");
+        p.put("vendorNic", " ");
+        p.put("makeModel", " ");
+        p.put("astMake", " ");
+        p.put("mdel", " ");
+        p.put("engineNo", " ");
+        p.put("makeYear", " ");
         p.put("leaseAmount", leaseAmount);
         p.put("amountInWord", NumberToWordsConverter.convert(leaseAmount));
         p.put("agreementNo", agreementNo.isBlank() ? "                                 " : agreementNo);
         p.put("facilityActivateDate", actDate.isBlank() ? "                                 " : actDate);
         p.put("facilityActiveDateWord", actDateWord);
 
-        String tenor = str(r.get("tenor"));
         p.put("tenorMonth", tenor.isBlank() ? "     " : tenor);
         p.put("lRate", interestRate);
         p.put("leaseRate", NumberToWordsConverter.convert(interestRate));
-        p.put("cvgfh", upfrontCharges);
+        p.put("cvgfh", " ");
         p.put("tblData", tblData);
 
         // Co-applicant & address lines
-        p.put("ApNm", nonBlankOrSpace(r.get("co_borrower_short_name")));
-        p.put("nnia", nonBlankOrSpace(padRight13(str(r.get("co_borrower_nic")))));
-        p.put("JcNm", nonBlankOrSpace(r.get("co_borrower_full_name")));
-        p.put("colpadrs", nonBlankOrSpace(coAddress));
-        p.put("jansm", nonBlankOrSpace(cusL1));
-        p.put("Dgadr2", nonBlankOrSpace(cusL2));
-        p.put("Ghafg3", nonBlankOrSpace(cusL3));
-        p.put("coAdrs", nonBlankOrSpace(coL1));
-        p.put("vbhyu", nonBlankOrSpace(coL2));
-        p.put("tyhjk", nonBlankOrSpace(coL3));
+        p.put("ApNm", " ");
+        p.put("nnia", " ");
+        p.put("JcNm", " ");
+        p.put("colpadrs", " ");
+        p.put("jansm", nonBlankOrSpace(cusAddress));
+        p.put("Dgadr2", " ");
+        p.put("Ghafg3", " ");
+        p.put("coAdrs", " ");
+        p.put("vbhyu", " ");
+        p.put("tyhjk", " ");
 
         // Insurance
-        p.put("comn", nonBlankOrSpace(r.get("insurance_company")));
-        p.put("polno", nonBlankOrSpace(r.get("insurance_policy_no")));
+        p.put("comn", " ");
+        p.put("polno", " ");
 
-        // Guarantors 1, 2, 3
+        // Guarantors 1, 2, 3 (from cbs.client)
         p.put("ghname", str(r.get("guarantor1_name")));
         p.put("ghnic", str(r.get("guarantor1_nic")));
         p.put("adrsth", str(r.get("guarantor1_address")));
@@ -523,7 +658,14 @@ public class FacilityLetterService {
         p.put("dfg", dueDate);
         p.put("dueDate", dueDate);
 
-        return new PlaceholderResult(p, cusFullName, agreementNo);
+        return new PlaceholderResult(
+                p,
+                cusFullName,
+                cusNic,
+                agreementNo,
+                loanAmountBd,
+                str(r.get("product_code_val")),
+                str(r.get("product_name")));
     }
 
     private Map<String, String> buildBlankPlaceholders() {
@@ -544,33 +686,6 @@ public class FacilityLetterService {
         return map;
     }
 
-    private String formatInstallmentSchedule(String raw) {
-        if (raw == null || raw.isBlank() || "null".equalsIgnoreCase(raw)) {
-            return "";
-        }
-        String trimmed = raw.trim();
-        if (!trimmed.startsWith("[")) {
-            return trimmed;
-        }
-        try {
-            JsonNode arr = MAPPER.readTree(trimmed);
-            if (!arr.isArray()) return trimmed;
-            NumberFormat nf = NumberFormat.getNumberInstance(Locale.US);
-            List<String> lines = new ArrayList<>();
-            for (JsonNode node : arr) {
-                String nbr = node.path("nbr").asText("");
-                long net = node.path("net").asLong(0);
-                String spacer = nbr.contains("-")
-                        ? "                                 "
-                        : "                                      ";
-                lines.add(nbr + spacer + nf.format(net));
-            }
-            return String.join("\n ", lines);
-        } catch (Exception e) {
-            return trimmed;
-        }
-    }
-
     private static String formatActivationDateWords(String dateStr) {
         if (dateStr == null || dateStr.isBlank()) return "";
         try {
@@ -579,6 +694,15 @@ public class FacilityLetterService {
                     d.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH));
         } catch (Exception e) {
             return dateStr;
+        }
+    }
+
+    private static BigDecimal toBigDecimal(Object val) {
+        if (val == null) return null;
+        try {
+            return new BigDecimal(String.valueOf(val).replace(",", "").trim());
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -614,14 +738,6 @@ public class FacilityLetterService {
         if (s == null || s.isEmpty()) return "";
         if (s.length() >= 13) return s.substring(0, 13);
         return String.format("%-13s", s);
-    }
-
-    private static String joinNonBlank(String sep, String... parts) {
-        List<String> out = new ArrayList<>();
-        for (String part : parts) {
-            if (part != null && !part.isBlank()) out.add(part.trim());
-        }
-        return String.join(sep, out);
     }
 
     private static String str(Object obj) {

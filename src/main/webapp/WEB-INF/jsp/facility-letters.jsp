@@ -413,41 +413,30 @@
                                 <div class="fl-panel-sub">Select product, letter template, agreement, and print mode</div>
                             </div>
 
-                            <!-- Step 1: Product Category -->
+                            <!-- Step 1: Letter Template Dropdown (from device_portal.letter_template) -->
                             <div class="mb-3">
-                                <div class="fl-step-label"><span class="fl-step-num">1</span> Product Category</div>
-                                <div class="fl-cat-group" id="categoryGroup">
-                                    <button type="button" class="fl-cat-btn active" data-cat="ALL">All</button>
-                                    <button type="button" class="fl-cat-btn" data-cat="2W">2W</button>
-                                    <button type="button" class="fl-cat-btn" data-cat="3W">3W</button>
-                                    <button type="button" class="fl-cat-btn" data-cat="4W">4W</button>
-                                </div>
-                            </div>
-
-                            <!-- Step 2: Letter Template Dropdown (from device_portal.letter_template) -->
-                            <div class="mb-3">
-                                <div class="fl-step-label"><span class="fl-step-num">2</span> Select Letter Template</div>
+                                <div class="fl-step-label"><span class="fl-step-num">1</span> Select Letter Template</div>
                                 <select id="selectLetter" class="form-select"></select>
                             </div>
 
-                            <!-- Step 3: Product (from CMS DB) -->
+                            <!-- Step 2: Lending Product (cbs.loan x cbs.product where is_lending = 1) -->
                             <div class="mb-3">
-                                <div class="fl-step-label"><span class="fl-step-num">3</span> Product</div>
+                                <div class="fl-step-label"><span class="fl-step-num">2</span> Lending Product</div>
                                 <select id="selectProduct" class="form-select"></select>
                             </div>
 
-                            <!-- Step 4: Agreement / Lease No -->
+                            <!-- Step 3: Agreement / Account No (from cbs.loan) -->
                             <div class="mb-3">
-                                <div class="fl-step-label"><span class="fl-step-num">4</span> Agreement No</div>
+                                <div class="fl-step-label"><span class="fl-step-num">3</span> Agreement / Account No</div>
                                 <select id="selectLease" class="form-select"></select>
                                 <div class="form-text text-muted mt-1" style="font-size: 0.72rem;">
-                                    Optional when generating a blank <strong>Document Template</strong>.
+                                    Type account no, legacy no, customer name, or NIC to search. Optional for blank <strong>Template</strong> mode.
                                 </div>
                             </div>
 
-                            <!-- Step 5: Print Mode -->
+                            <!-- Step 4: Print Mode -->
                             <div class="mb-4">
-                                <div class="fl-step-label"><span class="fl-step-num">5</span> Print Mode</div>
+                                <div class="fl-step-label"><span class="fl-step-num">4</span> Print Mode</div>
                                 <div class="fl-mode-grid" id="modeGrid">
                                     <div class="fl-mode-card active" data-mode="Full_Document">
                                         <div class="fl-mode-title">Complete</div>
@@ -495,7 +484,7 @@
                                 </div>
                                 <div class="d-flex align-items-center gap-1">
                                     <button type="button" class="fl-tab-btn active" id="tabPreviewBtn">Preview</button>
-                                    <button type="button" class="fl-tab-btn" id="tabHistoryBtn">Recent History</button>
+                                    <button type="button" class="fl-tab-btn" id="tabHistoryBtn">Created Letters Log</button>
                                 </div>
                             </div>
 
@@ -503,24 +492,28 @@
                             <div id="previewPane" class="fl-preview-wrap flex-grow-1">
                                 <div class="fl-preview-empty" id="previewEmptyState">
                                     <h6>Ready to Generate</h6>
-                                    <p>Choose a letter template, select an agreement number (or pick <strong>Template</strong> mode), and click <strong>Preview PDF</strong> to view it right here.</p>
+                                    <p>Choose a letter template, select a lending product &amp; agreement number (or pick <strong>Template</strong> mode), and click <strong>Preview PDF</strong> to view it right here.</p>
                                 </div>
                                 <iframe id="pdfPreviewFrame" title="Generated Facility Letter PDF Preview"></iframe>
                             </div>
 
                             <!-- History Pane -->
                             <div id="historyPane" class="d-none flex-grow-1">
+                                <div class="p-2 border-bottom bg-light d-flex align-items-center gap-2">
+                                    <input type="text" id="historySearchInput" class="form-control form-control-sm" placeholder="Search log by agreement no, customer name, NIC, product, or letter...">
+                                    <button type="button" id="historySearchBtn" class="btn btn-sm btn-outline-secondary text-nowrap">Search</button>
+                                </div>
                                 <div class="table-responsive">
                                     <table class="fl-table">
                                         <thead>
                                             <tr>
                                                 <th>Date</th>
-                                                <th>Letter</th>
+                                                <th>Letter &amp; Product</th>
                                                 <th>Agreement</th>
-                                                <th>Customer</th>
-                                                <th>Mode</th>
-                                                <th>Format</th>
-                                                <th>User</th>
+                                                <th>Customer &amp; NIC</th>
+                                                <th class="text-end">Amount</th>
+                                                <th>Mode / User</th>
+                                                <th class="text-center">Reprint</th>
                                             </tr>
                                         </thead>
                                         <tbody id="historyTableBody">
@@ -546,11 +539,11 @@
 
 <script>
     const CTX = '${pageContext.request.contextPath}';
-    let selectedCategory = 'ALL';
     let selectedMode = 'Full_Document';
     let letterChoices, productChoices, leaseChoices;
     let currentPreviewBlobUrl = null;
     let productLookup = {};
+    let leaseSearchTimer = null;
 
     function showError(msg) {
         $('#flAlertMsg').text(msg);
@@ -566,8 +559,15 @@
         $('#previewPdfBtn').text(busy ? (label || 'Generating...') : 'Preview PDF');
     }
 
-    function loadLetterTemplates(category) {
-        fetch(CTX + '/api/facility-letters/templates?category=' + encodeURIComponent(category))
+    function fmtMoney(val) {
+        if (val === null || val === undefined || val === '') return '-';
+        const n = Number(val);
+        if (isNaN(n)) return '-';
+        return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function loadLetterTemplates() {
+        fetch(CTX + '/api/facility-letters/templates')
             .then(r => r.json())
             .then(data => {
                 const list = (data.templates || []).map(t => ({
@@ -584,12 +584,11 @@
             .catch(err => showError('Unable to load letter templates: ' + err.message));
     }
 
-    function loadProducts(category, search) {
-        const catParam = category === 'ALL' ? '' : category;
-        fetch(CTX + '/api/facility-letters/products?category=' + encodeURIComponent(catParam) + '&q=' + encodeURIComponent(search || ''))
+    function loadProducts(search) {
+        fetch(CTX + '/api/facility-letters/products?q=' + encodeURIComponent(search || ''))
             .then(async r => {
                 const data = await r.json();
-                if (!r.ok || data.error) throw new Error(data.message || 'CMS DB unavailable');
+                if (!r.ok || data.error) throw new Error(data.message || 'CBS DB unavailable');
                 return data;
             })
             .then(rows => {
@@ -600,7 +599,7 @@
                 });
                 productChoices.clearStore();
                 productChoices.setChoices(
-                    [{ value: '', label: 'Select product...', placeholder: true, selected: true }].concat(choices),
+                    [{ value: '', label: 'Select lending product...', placeholder: true, selected: true }].concat(choices),
                     'value', 'label', true
                 );
                 clearLeaseDropdown();
@@ -613,16 +612,15 @@
 
     function clearLeaseDropdown() {
         leaseChoices.clearStore();
-        leaseChoices.setChoices([{ value: '', label: 'Select product first...', placeholder: true, selected: true }], 'value', 'label', true);
+        leaseChoices.setChoices([{ value: '', label: 'Select lending product first...', placeholder: true, selected: true }], 'value', 'label', true);
     }
 
-    function loadLeases(productId, productName, search) {
+    function loadLeases(productId, search) {
         if (!productId) {
             clearLeaseDropdown();
             return;
         }
         const url = CTX + '/api/facility-letters/leases?productId=' + encodeURIComponent(productId) +
-            '&productName=' + encodeURIComponent(productName || '') +
             '&q=' + encodeURIComponent(search || '');
         fetch(url)
             .then(async r => {
@@ -641,25 +639,66 @@
             .catch(err => showError('Unable to load agreements: ' + err.message));
     }
 
+    function previewReprint(logId) {
+        clearError();
+        fetch(CTX + '/api/facility-letters/logs/' + logId + '/reprint?format=PDF&inline=true')
+            .then(async res => {
+                if (!res.ok) throw new Error('Reprint failed (HTTP ' + res.status + ')');
+                return res.blob();
+            })
+            .then(blob => {
+                if (currentPreviewBlobUrl) URL.revokeObjectURL(currentPreviewBlobUrl);
+                currentPreviewBlobUrl = URL.createObjectURL(blob);
+                $('#previewEmptyState').hide();
+                $('#pdfPreviewFrame').attr('src', currentPreviewBlobUrl).show();
+                switchTab('preview');
+            })
+            .catch(err => showError(err.message));
+    }
+
     function loadHistory() {
-        fetch(CTX + '/api/facility-letters/logs')
+        const q = $('#historySearchInput').val() || '';
+        fetch(CTX + '/api/facility-letters/logs?q=' + encodeURIComponent(q))
             .then(r => r.json())
             .then(rows => {
                 if (!rows || !rows.length) {
                     $('#historyTableBody').html('<tr><td colspan="7" class="text-center text-muted py-4">No letters generated yet.</td></tr>');
                     return;
                 }
-                const html = rows.map(r =>
-                    '<tr>' +
+                const html = rows.map(r => {
+                    const pdfUrl = CTX + '/api/facility-letters/logs/' + r.id + '/reprint?format=PDF&inline=false';
+                    const docxUrl = CTX + '/api/facility-letters/logs/' + r.id + '/reprint?format=DOCX&inline=false';
+                    const reprints = Number(r.reprint_count || 0);
+                    return '<tr>' +
                         '<td class="text-nowrap text-muted">' + escapeHtml(r.generated_at) + '</td>' +
-                        '<td class="fw-semi-bold">' + escapeHtml(r.letter_name) + '</td>' +
-                        '<td>' + escapeHtml(r.agreement_no || '-') + '</td>' +
-                        '<td>' + escapeHtml(r.customer_name || '-') + '</td>' +
-                        '<td><span class="fl-badge-mode">' + escapeHtml(r.letter_type) + '</span></td>' +
-                        '<td><span class="fl-badge-fmt">' + escapeHtml(r.output_format) + '</span></td>' +
-                        '<td class="text-muted">' + escapeHtml(r.generated_by || '-') + '</td>' +
-                    '</tr>'
-                ).join('');
+                        '<td>' +
+                            '<div class="fw-semi-bold">' + escapeHtml(r.letter_name) + '</div>' +
+                            '<div class="text-muted" style="font-size:0.7rem;">' + escapeHtml(r.product_name || '-') + '</div>' +
+                        '</td>' +
+                        '<td class="text-nowrap">' +
+                            '<div class="fw-semi-bold">' + escapeHtml(r.agreement_no || '-') + '</div>' +
+                            (r.lease_id && r.lease_id !== r.agreement_no ? '<div class="text-muted" style="font-size:0.7rem;">' + escapeHtml(r.lease_id) + '</div>' : '') +
+                        '</td>' +
+                        '<td>' +
+                            '<div>' + escapeHtml(r.customer_name || '-') + '</div>' +
+                            (r.customer_nic ? '<div class="text-muted" style="font-size:0.7rem;">NIC: ' + escapeHtml(r.customer_nic) + '</div>' : '') +
+                        '</td>' +
+                        '<td class="text-end text-nowrap fw-semi-bold">' + fmtMoney(r.facility_amount) + '</td>' +
+                        '<td>' +
+                            '<div><span class="fl-badge-mode">' + escapeHtml(r.letter_type) + '</span></div>' +
+                            '<div class="text-muted mt-1" style="font-size:0.7rem;">' + escapeHtml(r.generated_by || '-') +
+                                (reprints > 0 ? ' · ' + reprints + 'x reprinted' : '') +
+                            '</div>' +
+                        '</td>' +
+                        '<td class="text-center text-nowrap">' +
+                            '<div class="d-inline-flex gap-1">' +
+                                '<button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.72rem;" onclick="previewReprint(' + r.id + ')" title="Preview Reprint">View</button>' +
+                                '<a href="' + pdfUrl + '" class="btn btn-sm btn-outline-danger py-0 px-2" style="font-size:0.72rem;" title="Reprint PDF">PDF</a>' +
+                                '<a href="' + docxUrl + '" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:0.72rem;" title="Reprint DOCX">DOCX</a>' +
+                            '</div>' +
+                        '</td>' +
+                    '</tr>';
+                }).join('');
                 $('#historyTableBody').html(html);
             })
             .catch(() => $('#historyTableBody').html('<tr><td colspan="7" class="text-center text-muted py-4">Unable to load history.</td></tr>'));
@@ -684,7 +723,6 @@
             return null;
         }
         return {
-            productCategory: selectedCategory,
             productId: productId,
             productName: productName,
             letterFileName: letterFileName,
@@ -768,15 +806,6 @@
         productChoices = new Choices('#selectProduct', { searchEnabled: true, itemSelectText: '', shouldSort: false });
         leaseChoices = new Choices('#selectLease', { searchEnabled: true, itemSelectText: '', shouldSort: false });
 
-        // Category filter buttons
-        $('#categoryGroup').on('click', '.fl-cat-btn', function () {
-            $('#categoryGroup .fl-cat-btn').removeClass('active');
-            $(this).addClass('active');
-            selectedCategory = $(this).data('cat');
-            loadLetterTemplates(selectedCategory);
-            loadProducts(selectedCategory, '');
-        });
-
         // Print mode cards
         $('#modeGrid').on('click', '.fl-mode-card', function () {
             $('#modeGrid .fl-mode-card').removeClass('active');
@@ -784,10 +813,25 @@
             selectedMode = $(this).data('mode');
         });
 
-        // Product change -> load agreements
+        // Product change -> load agreements from cbs.loan
         $('#selectProduct').on('change', function () {
             const pid = productChoices.getValue(true) || '';
-            loadLeases(pid, productLookup[pid] || '', '');
+            loadLeases(pid, '');
+        });
+
+        // Live server-side search in Agreement No dropdown
+        document.getElementById('selectLease').addEventListener('search', function (event) {
+            const pid = productChoices.getValue(true) || '';
+            if (!pid) return;
+            const term = (event.detail && event.detail.value) ? event.detail.value : '';
+            clearTimeout(leaseSearchTimer);
+            leaseSearchTimer = setTimeout(() => loadLeases(pid, term), 300);
+        });
+
+        // History search
+        $('#historySearchBtn').on('click', loadHistory);
+        $('#historySearchInput').on('keypress', function (e) {
+            if (e.which === 13) loadHistory();
         });
 
         // Tabs
@@ -800,8 +844,8 @@
         $('#downloadDocxBtn').on('click', () => requestDocument('DOCX', false));
 
         // Initial load
-        loadLetterTemplates('ALL');
-        loadProducts('ALL', '');
+        loadLetterTemplates();
+        loadProducts('');
     });
 </script>
 </body>
