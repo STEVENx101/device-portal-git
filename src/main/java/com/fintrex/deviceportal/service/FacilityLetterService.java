@@ -233,14 +233,16 @@ public class FacilityLetterService {
      */
     public List<Map<String, Object>> searchProducts(String query) {
         String sql = """
-                SELECT DISTINCT
-                       CAST(pr.code_val AS CHAR) AS `value`,
+                SELECT CAST(pr.code_val AS CHAR) AS `value`,
                        pr.product_name AS `text`
-                FROM cbs.loan l
-                JOIN cbs.product pr
-                    ON CAST(l.product AS UNSIGNED) = pr.code_val
+                FROM cbs.product pr
                 WHERE pr.is_lending = 1
-                  AND pr.is_active = 1
+                  AND COALESCE(pr.is_active, 1) = 1
+                  AND EXISTS (
+                      SELECT 1
+                      FROM cbs.loan l
+                      WHERE CAST(l.product AS UNSIGNED) = pr.code_val
+                  )
                   AND (:q = '' OR pr.product_name LIKE :qLike OR pr.product_code LIKE :qLike)
                 ORDER BY COALESCE(pr.display_order, 9999) ASC, pr.product_name ASC
                 LIMIT 200
