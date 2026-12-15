@@ -141,15 +141,14 @@ public class FacilityLetterService {
                     CREATE TABLE IF NOT EXISTS cbs.lending_insurance_details (
                         account_no VARCHAR(60) NOT NULL PRIMARY KEY,
                         insurance_company VARCHAR(200) DEFAULT NULL,
-                        insurance_policy_no VARCHAR(100) DEFAULT NULL,
-                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+                        insurance_policy_no VARCHAR(100) DEFAULT NULL
                     )
                     """);
 
             primaryJdbc.execute("""
                     CREATE TABLE IF NOT EXISTS cbs.lending_other_details (
                         account_no VARCHAR(60) NOT NULL PRIMARY KEY,
+                        co_borrower_client_code VARCHAR(25) DEFAULT NULL,
                         registration_no VARCHAR(60) DEFAULT NULL,
                         chassis_no VARCHAR(100) DEFAULT NULL,
                         engine_no VARCHAR(100) DEFAULT NULL,
@@ -159,19 +158,8 @@ public class FacilityLetterService {
                         yom VARCHAR(20) DEFAULT NULL,
                         vendor_nic VARCHAR(40) DEFAULT NULL,
                         vendor_address TEXT DEFAULT NULL,
-                        customer_address_l2 VARCHAR(200) DEFAULT NULL,
-                        customer_address_l3 VARCHAR(150) DEFAULT NULL,
-                        co_borrower_short_name VARCHAR(200) DEFAULT NULL,
-                        co_borrower_full_name VARCHAR(255) DEFAULT NULL,
-                        co_borrower_nic VARCHAR(40) DEFAULT NULL,
-                        co_borrower_address TEXT DEFAULT NULL,
-                        co_borrower_address_l1 VARCHAR(200) DEFAULT NULL,
-                        co_borrower_address_l2 VARCHAR(200) DEFAULT NULL,
-                        co_borrower_address_l3 VARCHAR(150) DEFAULT NULL,
                         total_upfront_charges DECIMAL(18,2) DEFAULT NULL,
-                        payment_schedule_text TEXT DEFAULT NULL,
-                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+                        payment_schedule_text TEXT DEFAULT NULL
                     )
                     """);
 
@@ -580,17 +568,12 @@ public class FacilityLetterService {
                     oth.yom,
                     oth.vendor_nic,
                     oth.vendor_address,
-                    oth.customer_address_l2,
-                    oth.customer_address_l3,
-                    oth.co_borrower_short_name,
-                    oth.co_borrower_full_name,
-                    oth.co_borrower_nic,
-                    oth.co_borrower_address,
-                    oth.co_borrower_address_l1,
-                    oth.co_borrower_address_l2,
-                    oth.co_borrower_address_l3,
                     oth.total_upfront_charges,
-                    oth.payment_schedule_text
+                    oth.payment_schedule_text,
+                    co.short_name AS co_borrower_short_name,
+                    co.full_name AS co_borrower_full_name,
+                    co.id_no AS co_borrower_nic,
+                    co.address AS co_borrower_address
                 FROM cbs.loan l
                 LEFT JOIN cbs.product pr
                     ON CAST(l.product AS UNSIGNED) = pr.code_val
@@ -608,6 +591,8 @@ public class FacilityLetterService {
                     ON ins.account_no = l.account_no
                 LEFT JOIN cbs.lending_other_details oth
                     ON oth.account_no = l.account_no
+                LEFT JOIN cbs.client co
+                    ON co.client_code = oth.co_borrower_client_code
                 WHERE l.account_no = :acct OR l.legacy_account_no = :acct
                 LIMIT 1
                 """;
@@ -673,13 +658,13 @@ public class FacilityLetterService {
             makeModel = (assetMake + " " + assetModel).trim();
         }
 
-        String coL1 = str(r.get("co_borrower_address_l1"));
-        String coL2 = str(r.get("co_borrower_address_l2"));
-        String coL3 = str(r.get("co_borrower_address_l3"));
+        String[] cusAddrParts = splitAddress3(cusAddress);
         String coAddress = str(r.get("co_borrower_address"));
-        if (coAddress.isBlank()) {
-            coAddress = String.join(" ", Arrays.stream(new String[]{coL1, coL2, coL3}).filter(s -> !s.isBlank()).toList());
-        }
+        String[] coAddrParts = splitAddress3(coAddress);
+
+        String coFullName = str(r.get("co_borrower_full_name"));
+        String coShortName = str(r.get("co_borrower_short_name"));
+        if (coShortName.isBlank()) coShortName = coFullName;
 
         String upfrontCharges = formatMoney(r.get("total_upfront_charges"));
         boolean isRmv = "RMV No Objection Letter".equalsIgnoreCase(letterDisplayName);
@@ -712,17 +697,17 @@ public class FacilityLetterService {
         p.put("cvgfh", nonBlankOrSpace(upfrontCharges));
         p.put("tblData", tblData);
 
-        // Co-applicant & address lines
-        p.put("ApNm", nonBlankOrSpace(r.get("co_borrower_short_name")));
+        // Co-applicant (from cbs.client via co_borrower_client_code) & auto-split address lines
+        p.put("ApNm", nonBlankOrSpace(coShortName));
         p.put("nnia", nonBlankOrSpace(padRight13(str(r.get("co_borrower_nic")))));
-        p.put("JcNm", nonBlankOrSpace(r.get("co_borrower_full_name")));
+        p.put("JcNm", nonBlankOrSpace(coFullName));
         p.put("colpadrs", nonBlankOrSpace(coAddress));
-        p.put("jansm", nonBlankOrSpace(cusAddress));
-        p.put("Dgadr2", nonBlankOrSpace(r.get("customer_address_l2")));
-        p.put("Ghafg3", nonBlankOrSpace(r.get("customer_address_l3")));
-        p.put("coAdrs", nonBlankOrSpace(coL1));
-        p.put("vbhyu", nonBlankOrSpace(coL2));
-        p.put("tyhjk", nonBlankOrSpace(coL3));
+        p.put("jansm", nonBlankOrSpace(cusAddrParts[0]));
+        p.put("Dgadr2", nonBlankOrSpace(cusAddrParts[1]));
+        p.put("Ghafg3", nonBlankOrSpace(cusAddrParts[2]));
+        p.put("coAdrs", nonBlankOrSpace(coAddrParts[0]));
+        p.put("vbhyu", nonBlankOrSpace(coAddrParts[1]));
+        p.put("tyhjk", nonBlankOrSpace(coAddrParts[2]));
 
         // Insurance (from cbs.lending_insurance_details)
         p.put("comn", nonBlankOrSpace(r.get("insurance_company")));
@@ -825,6 +810,16 @@ public class FacilityLetterService {
         if (s == null || s.isEmpty()) return "";
         if (s.length() >= 13) return s.substring(0, 13);
         return String.format("%-13s", s);
+    }
+
+    private static String[] splitAddress3(String address) {
+        String[] parts = new String[]{"", "", ""};
+        if (address == null || address.isBlank()) return parts;
+        String[] raw = address.split(",", 3);
+        for (int i = 0; i < Math.min(raw.length, 3); i++) {
+            parts[i] = raw[i].trim();
+        }
+        return parts;
     }
 
     private static String str(Object obj) {
