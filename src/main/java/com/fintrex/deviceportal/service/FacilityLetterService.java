@@ -116,9 +116,12 @@ public class FacilityLetterService {
 
     private void ensureDatabaseTablesAndSeed() {
         try {
-            // Remove legacy temporary table if it exists
+            // Remove legacy temporary tables if they exist
             try {
                 primaryJdbc.execute("DROP TABLE IF EXISTS cbs.facility_letter_data");
+                primaryJdbc.execute("DROP TABLE IF EXISTS cbs.facility_letter_product");
+                primaryJdbc.execute("DROP TABLE IF EXISTS device_portal.letter_insurance_details");
+                primaryJdbc.execute("DROP TABLE IF EXISTS device_portal.letter_other_details");
             } catch (Exception ignored) {
             }
 
@@ -131,6 +134,44 @@ public class FacilityLetterService {
                         font_size INT NOT NULL DEFAULT 10,
                         is_active TINYINT(1) NOT NULL DEFAULT 1,
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """);
+
+            primaryJdbc.execute("""
+                    CREATE TABLE IF NOT EXISTS cbs.lending_insurance_details (
+                        account_no VARCHAR(60) NOT NULL PRIMARY KEY,
+                        insurance_company VARCHAR(200) DEFAULT NULL,
+                        insurance_policy_no VARCHAR(100) DEFAULT NULL,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+                    )
+                    """);
+
+            primaryJdbc.execute("""
+                    CREATE TABLE IF NOT EXISTS cbs.lending_other_details (
+                        account_no VARCHAR(60) NOT NULL PRIMARY KEY,
+                        registration_no VARCHAR(60) DEFAULT NULL,
+                        chassis_no VARCHAR(100) DEFAULT NULL,
+                        engine_no VARCHAR(100) DEFAULT NULL,
+                        asset_make VARCHAR(100) DEFAULT NULL,
+                        asset_model VARCHAR(100) DEFAULT NULL,
+                        make_model VARCHAR(200) DEFAULT NULL,
+                        yom VARCHAR(20) DEFAULT NULL,
+                        vendor_nic VARCHAR(40) DEFAULT NULL,
+                        vendor_address TEXT DEFAULT NULL,
+                        customer_address_l2 VARCHAR(200) DEFAULT NULL,
+                        customer_address_l3 VARCHAR(150) DEFAULT NULL,
+                        co_borrower_short_name VARCHAR(200) DEFAULT NULL,
+                        co_borrower_full_name VARCHAR(255) DEFAULT NULL,
+                        co_borrower_nic VARCHAR(40) DEFAULT NULL,
+                        co_borrower_address TEXT DEFAULT NULL,
+                        co_borrower_address_l1 VARCHAR(200) DEFAULT NULL,
+                        co_borrower_address_l2 VARCHAR(200) DEFAULT NULL,
+                        co_borrower_address_l3 VARCHAR(150) DEFAULT NULL,
+                        total_upfront_charges DECIMAL(18,2) DEFAULT NULL,
+                        payment_schedule_text TEXT DEFAULT NULL,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
                     )
                     """);
 
@@ -229,7 +270,7 @@ public class FacilityLetterService {
     }
 
     /**
-     * Fetches distinct lending products present in cbs.loan matched with cbs.product.code_val (is_lending = 1).
+     * Fetches active lending products from cbs.product (is_lending = 1).
      */
     public List<Map<String, Object>> searchProducts(String query) {
         String sql = """
@@ -238,11 +279,6 @@ public class FacilityLetterService {
                 FROM cbs.product pr
                 WHERE pr.is_lending = 1
                   AND COALESCE(pr.is_active, 1) = 1
-                  AND EXISTS (
-                      SELECT 1
-                      FROM cbs.loan l
-                      WHERE CAST(l.product AS UNSIGNED) = pr.code_val
-                  )
                   AND (:q = '' OR pr.product_name LIKE :qLike OR pr.product_code LIKE :qLike)
                 ORDER BY COALESCE(pr.display_order, 9999) ASC, pr.product_name ASC
                 LIMIT 200
@@ -274,7 +310,9 @@ public class FacilityLetterService {
                 LEFT JOIN cbs.client cust
                     ON cust.client_code = l.client
                 WHERE pr.is_lending = 1
-                  AND (:product = '' OR CAST(l.product AS UNSIGNED) = CAST(:product AS UNSIGNED))
+                  AND (:product = ''
+                       OR TRIM(l.product) = TRIM(:product)
+                       OR CAST(l.product AS UNSIGNED) = CAST(:product AS UNSIGNED))
                   AND (:q = ''
                        OR l.account_no LIKE :qLike
                        OR l.legacy_account_no LIKE :qLike
@@ -530,7 +568,29 @@ public class FacilityLetterService {
                     g3.full_name AS guarantor3_name,
                     g3.id_no AS guarantor3_nic,
                     g3.address AS guarantor3_address,
-                    v.name AS vendor_name
+                    v.name AS vendor_name,
+                    ins.insurance_company,
+                    ins.insurance_policy_no,
+                    oth.registration_no,
+                    oth.chassis_no,
+                    oth.engine_no,
+                    oth.asset_make,
+                    oth.asset_model,
+                    oth.make_model,
+                    oth.yom,
+                    oth.vendor_nic,
+                    oth.vendor_address,
+                    oth.customer_address_l2,
+                    oth.customer_address_l3,
+                    oth.co_borrower_short_name,
+                    oth.co_borrower_full_name,
+                    oth.co_borrower_nic,
+                    oth.co_borrower_address,
+                    oth.co_borrower_address_l1,
+                    oth.co_borrower_address_l2,
+                    oth.co_borrower_address_l3,
+                    oth.total_upfront_charges,
+                    oth.payment_schedule_text
                 FROM cbs.loan l
                 LEFT JOIN cbs.product pr
                     ON CAST(l.product AS UNSIGNED) = pr.code_val
@@ -544,6 +604,10 @@ public class FacilityLetterService {
                     ON g3.client_code = l.guarantor3
                 LEFT JOIN cbs.vendor v
                     ON l.vendor = v.code
+                LEFT JOIN cbs.lending_insurance_details ins
+                    ON ins.account_no = l.account_no
+                LEFT JOIN cbs.lending_other_details oth
+                    ON oth.account_no = l.account_no
                 WHERE l.account_no = :acct OR l.legacy_account_no = :acct
                 LIMIT 1
                 """;
@@ -592,12 +656,33 @@ public class FacilityLetterService {
             }
         }
 
-        String tblData = "";
-        if (!tenor.isBlank() && !rentalFormatted.isBlank()) {
+        String tblData = str(r.get("payment_schedule_text"));
+        if (tblData.isBlank() && !tenor.isBlank() && !rentalFormatted.isBlank()) {
             tblData = tenor + " Monthly Rentals of LKR " + rentalFormatted;
         }
 
+        String regNoOnly = str(r.get("registration_no"));
+        String chassisNo = str(r.get("chassis_no"));
         String securityVal = str(r.get("security"));
+        String regOrFallback = !regNoOnly.isBlank() ? regNoOnly : (!chassisNo.isBlank() ? chassisNo : securityVal);
+
+        String assetMake = str(r.get("asset_make"));
+        String assetModel = str(r.get("asset_model"));
+        String makeModel = str(r.get("make_model"));
+        if (makeModel.isBlank()) {
+            makeModel = (assetMake + " " + assetModel).trim();
+        }
+
+        String coL1 = str(r.get("co_borrower_address_l1"));
+        String coL2 = str(r.get("co_borrower_address_l2"));
+        String coL3 = str(r.get("co_borrower_address_l3"));
+        String coAddress = str(r.get("co_borrower_address"));
+        if (coAddress.isBlank()) {
+            coAddress = String.join(" ", Arrays.stream(new String[]{coL1, coL2, coL3}).filter(s -> !s.isBlank()).toList());
+        }
+
+        String upfrontCharges = formatMoney(r.get("total_upfront_charges"));
+        boolean isRmv = "RMV No Objection Letter".equalsIgnoreCase(letterDisplayName);
 
         Map<String, String> p = new HashMap<>();
         p.put("cShortName", cusShortName);
@@ -605,16 +690,16 @@ public class FacilityLetterService {
         p.put("cAddress", cusAddress);
         p.put("nicNo", padRight13(cusNic));
 
-        p.put("regNo", securityVal);
-        p.put("chassisNo", " ");
+        p.put("regNo", isRmv ? regNoOnly : regOrFallback);
+        p.put("chassisNo", nonBlankOrSpace(chassisNo));
         p.put("vendorName", nonBlankOrSpace(r.get("vendor_name")));
-        p.put("vendorAddress", " ");
-        p.put("vendorNic", " ");
-        p.put("makeModel", " ");
-        p.put("astMake", " ");
-        p.put("mdel", " ");
-        p.put("engineNo", " ");
-        p.put("makeYear", " ");
+        p.put("vendorAddress", nonBlankOrSpace(r.get("vendor_address")));
+        p.put("vendorNic", nonBlankOrSpace(r.get("vendor_nic")));
+        p.put("makeModel", nonBlankOrSpace(makeModel));
+        p.put("astMake", nonBlankOrSpace(assetMake));
+        p.put("mdel", nonBlankOrSpace(assetModel));
+        p.put("engineNo", nonBlankOrSpace(r.get("engine_no")));
+        p.put("makeYear", nonBlankOrSpace(r.get("yom")));
         p.put("leaseAmount", leaseAmount);
         p.put("amountInWord", NumberToWordsConverter.convert(leaseAmount));
         p.put("agreementNo", agreementNo.isBlank() ? "                                 " : agreementNo);
@@ -624,24 +709,24 @@ public class FacilityLetterService {
         p.put("tenorMonth", tenor.isBlank() ? "     " : tenor);
         p.put("lRate", interestRate);
         p.put("leaseRate", NumberToWordsConverter.convert(interestRate));
-        p.put("cvgfh", " ");
+        p.put("cvgfh", nonBlankOrSpace(upfrontCharges));
         p.put("tblData", tblData);
 
         // Co-applicant & address lines
-        p.put("ApNm", " ");
-        p.put("nnia", " ");
-        p.put("JcNm", " ");
-        p.put("colpadrs", " ");
+        p.put("ApNm", nonBlankOrSpace(r.get("co_borrower_short_name")));
+        p.put("nnia", nonBlankOrSpace(padRight13(str(r.get("co_borrower_nic")))));
+        p.put("JcNm", nonBlankOrSpace(r.get("co_borrower_full_name")));
+        p.put("colpadrs", nonBlankOrSpace(coAddress));
         p.put("jansm", nonBlankOrSpace(cusAddress));
-        p.put("Dgadr2", " ");
-        p.put("Ghafg3", " ");
-        p.put("coAdrs", " ");
-        p.put("vbhyu", " ");
-        p.put("tyhjk", " ");
+        p.put("Dgadr2", nonBlankOrSpace(r.get("customer_address_l2")));
+        p.put("Ghafg3", nonBlankOrSpace(r.get("customer_address_l3")));
+        p.put("coAdrs", nonBlankOrSpace(coL1));
+        p.put("vbhyu", nonBlankOrSpace(coL2));
+        p.put("tyhjk", nonBlankOrSpace(coL3));
 
-        // Insurance
-        p.put("comn", " ");
-        p.put("polno", " ");
+        // Insurance (from cbs.lending_insurance_details)
+        p.put("comn", nonBlankOrSpace(r.get("insurance_company")));
+        p.put("polno", nonBlankOrSpace(r.get("insurance_policy_no")));
 
         // Guarantors 1, 2, 3 (from cbs.client)
         p.put("ghname", str(r.get("guarantor1_name")));
