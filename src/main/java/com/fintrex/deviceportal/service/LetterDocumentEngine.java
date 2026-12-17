@@ -602,7 +602,7 @@ public class LetterDocumentEngine {
         }
         pdfText.setFontSize(resolvedFontSize);
 
-        // Match serif vs sans-serif family from DOCX
+        // Match serif vs sans-serif family from DOCX; scale Helvetica slightly (0.92) to match Word's narrower Calibri metrics
         try {
             String family = run.getFontFamily();
             if (family != null) {
@@ -611,7 +611,11 @@ public class LetterDocumentEngine {
                     pdfText.setFont(PdfFontFactory.createFont(StandardFonts.TIMES_ROMAN));
                 } else if (fl.contains("courier") || fl.contains("consolas") || fl.contains("mono")) {
                     pdfText.setFont(PdfFontFactory.createFont(StandardFonts.COURIER));
+                } else {
+                    pdfText.setHorizontalScaling(0.92f);
                 }
+            } else {
+                pdfText.setHorizontalScaling(0.92f);
             }
         } catch (Exception ignored) {
         }
@@ -724,17 +728,20 @@ public class LetterDocumentEngine {
     private Border[] extractTableDefaultBorders(XWPFTable table) {
         // [0]=top, [1]=right, [2]=bottom, [3]=left, [4]=insideH, [5]=insideV
         Border[] b = new Border[6];
-        Arrays.fill(b, Border.NO_BORDER);
+        String styleId = table.getStyleID();
+        boolean isGridStyle = styleId != null && styleId.toLowerCase(Locale.ROOT).contains("grid");
+        Border defaultBorder = isGridStyle ? new SolidBorder(ColorConstants.BLACK, 0.5f) : Border.NO_BORDER;
+        Arrays.fill(b, defaultBorder);
         try {
             CTTblPr pr = table.getCTTbl().getTblPr();
             if (pr != null && pr.getTblBorders() != null) {
                 CTTblBorders tb = pr.getTblBorders();
-                b[0] = toPdfBorder(tb.getTop());
-                b[1] = toPdfBorder(tb.getRight());
-                b[2] = toPdfBorder(tb.getBottom());
-                b[3] = toPdfBorder(tb.getLeft());
-                b[4] = toPdfBorder(tb.getInsideH());
-                b[5] = toPdfBorder(tb.getInsideV());
+                if (tb.isSetTop()) b[0] = toPdfBorder(tb.getTop());
+                if (tb.isSetRight()) b[1] = toPdfBorder(tb.getRight());
+                if (tb.isSetBottom()) b[2] = toPdfBorder(tb.getBottom());
+                if (tb.isSetLeft()) b[3] = toPdfBorder(tb.getLeft());
+                if (tb.isSetInsideH()) b[4] = toPdfBorder(tb.getInsideH());
+                if (tb.isSetInsideV()) b[5] = toPdfBorder(tb.getInsideV());
             }
         } catch (Exception ignored) {
         }
