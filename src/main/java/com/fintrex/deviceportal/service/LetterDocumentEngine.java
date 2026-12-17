@@ -489,8 +489,10 @@ public class LetterDocumentEngine {
             int indLeft = paragraph.getIndentationLeft();
             if (indLeft > 0) p.setMarginLeft(indLeft / TWIPS_PER_PT);
 
-            int indRight = paragraph.getIndentationRight();
-            if (indRight > 0) p.setMarginRight(indRight / TWIPS_PER_PT);
+            if (!inTable) {
+                int indRight = paragraph.getIndentationRight();
+                if (indRight > 0) p.setMarginRight(indRight / TWIPS_PER_PT);
+            }
 
             int firstLine = paragraph.getIndentationFirstLine();
             if (firstLine > 0) {
@@ -612,10 +614,10 @@ public class LetterDocumentEngine {
                 } else if (fl.contains("courier") || fl.contains("consolas") || fl.contains("mono")) {
                     pdfText.setFont(PdfFontFactory.createFont(StandardFonts.COURIER));
                 } else {
-                    pdfText.setHorizontalScaling(0.92f);
+                    pdfText.setHorizontalScaling(0.86f);
                 }
             } else {
-                pdfText.setHorizontalScaling(0.92f);
+                pdfText.setHorizontalScaling(0.86f);
             }
         } catch (Exception ignored) {
         }
