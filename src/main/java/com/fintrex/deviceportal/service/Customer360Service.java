@@ -4,6 +4,7 @@ import com.fintrex.deviceportal.dto.Customer360DTO;
 import com.fintrex.deviceportal.dto.Customer360SearchResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -24,13 +25,21 @@ public class Customer360Service {
     private static final Logger logger = LoggerFactory.getLogger(Customer360Service.class);
     private final JdbcTemplate jdbcTemplate;
     private final HttpClient httpClient;
-    private static final String FACILITY_LIST_ENDPOINT = "https://ma.fintrex.lk/mobile-banking/api//facility/list";
-    private static final String FACILITY_LIST_ENDPOINT_ALT = "https://ma.fintrex.lk/mobile-banking/api/facility/list";
-    private static final String ACCOUNT_LIST_ENDPOINT = "https://ma.fintrex.lk/mobile-banking/api/account/list";
-    private static final String ACCOUNT_LIST_ENDPOINT_ALT = "https://ma.fintrex.lk/mobile-banking/api//account/list";
+    private final String mobileBankingBaseUrl;
+    private final String facilityListEndpoint;
+    private final String facilityListEndpointAlt;
+    private final String accountListEndpoint;
+    private final String accountListEndpointAlt;
 
-    public Customer360Service(JdbcTemplate jdbcTemplate) {
+    public Customer360Service(
+            JdbcTemplate jdbcTemplate,
+            @Value("${api.mobile-banking.base-url:https://ma.fintrex.lk/mobile-banking/api}") String mobileBankingBaseUrl) {
         this.jdbcTemplate = jdbcTemplate;
+        this.mobileBankingBaseUrl = mobileBankingBaseUrl;
+        this.facilityListEndpoint = mobileBankingBaseUrl + "//facility/list";
+        this.facilityListEndpointAlt = mobileBankingBaseUrl + "/facility/list";
+        this.accountListEndpoint = mobileBankingBaseUrl + "/account/list";
+        this.accountListEndpointAlt = mobileBankingBaseUrl + "//account/list";
         
         HttpClient client;
         try {
@@ -200,7 +209,7 @@ public class Customer360Service {
         }
 
         try {
-            String authUrl = "https://ma.fintrex.lk/mobile-banking/api/authenticate";
+            String authUrl = mobileBankingBaseUrl + "/authenticate";
             String authBody = "{\"username\": \"df\", \"password\": \"9wXE8nc9j1Uy\"}";
 
             HttpRequest authRequest = HttpRequest.newBuilder()
@@ -276,7 +285,7 @@ public class Customer360Service {
 
             String token = getApiToken();
             HttpRequest.Builder reqBuilder = HttpRequest.newBuilder()
-                    .uri(URI.create(FACILITY_LIST_ENDPOINT))
+                    .uri(URI.create(facilityListEndpoint))
                     .header("Content-Type", "application/json")
                     .header("Accept", "application/json")
                     .timeout(Duration.ofSeconds(15));
@@ -299,7 +308,7 @@ public class Customer360Service {
                 token = getApiToken();
                 if (token != null && !token.isEmpty()) {
                     HttpRequest retryReq = HttpRequest.newBuilder()
-                            .uri(URI.create(FACILITY_LIST_ENDPOINT))
+                            .uri(URI.create(facilityListEndpoint))
                             .header("Content-Type", "application/json")
                             .header("Accept", "application/json")
                             .header("Authorization", "Bearer " + token)
@@ -316,7 +325,7 @@ public class Customer360Service {
             } else if (response.statusCode() == 404) {
                 // Try alt URL with single slash if double slash fails
                 HttpRequest.Builder altBuilder = HttpRequest.newBuilder()
-                        .uri(URI.create(FACILITY_LIST_ENDPOINT_ALT))
+                        .uri(URI.create(facilityListEndpointAlt))
                         .header("Content-Type", "application/json")
                         .header("Accept", "application/json")
                         .timeout(Duration.ofSeconds(15));
@@ -353,11 +362,11 @@ public class Customer360Service {
             payloadNode.put("nic", nic);
             String savingsPayload = mapper.writeValueAsString(payloadNode);
 
-            logger.info("Calling savings account list API ({}) with payload: {}", ACCOUNT_LIST_ENDPOINT, savingsPayload);
+            logger.info("Calling savings account list API ({}) with payload: {}", accountListEndpoint, savingsPayload);
 
             String token = getApiToken();
             HttpRequest.Builder reqBuilder = HttpRequest.newBuilder()
-                    .uri(URI.create(ACCOUNT_LIST_ENDPOINT))
+                    .uri(URI.create(accountListEndpoint))
                     .header("Content-Type", "application/json")
                     .header("Accept", "application/json")
                     .timeout(Duration.ofSeconds(15));
@@ -379,7 +388,7 @@ public class Customer360Service {
                 token = getApiToken();
                 if (token != null && !token.isEmpty()) {
                     HttpRequest retryReq = HttpRequest.newBuilder()
-                            .uri(URI.create(ACCOUNT_LIST_ENDPOINT))
+                            .uri(URI.create(accountListEndpoint))
                             .header("Content-Type", "application/json")
                             .header("Accept", "application/json")
                             .header("Authorization", "Bearer " + token)
@@ -395,7 +404,7 @@ public class Customer360Service {
                 return response.body();
             } else if (response.statusCode() == 404) {
                 HttpRequest.Builder altBuilder = HttpRequest.newBuilder()
-                        .uri(URI.create(ACCOUNT_LIST_ENDPOINT_ALT))
+                        .uri(URI.create(accountListEndpointAlt))
                         .header("Content-Type", "application/json")
                         .header("Accept", "application/json")
                         .timeout(Duration.ofSeconds(15));

@@ -1,5 +1,6 @@
 package com.fintrex.deviceportal.controller;
 
+import com.fintrex.deviceportal.config.ActiveDirectoryAuthenticator;
 import com.fintrex.deviceportal.dto.User;
 import com.fintrex.deviceportal.service.UserService;
 import jakarta.servlet.http.Cookie;
@@ -25,12 +26,17 @@ import java.nio.charset.StandardCharsets;
 public class AuthController {
 
     private final UserService userService;
+    private final ActiveDirectoryAuthenticator adAuthenticator;
 
     @Value("${app.auth.server:https://auth.fintrexfinance.com:2083}")
     private String authServer;
 
-    public AuthController(UserService userService) {
+    @Value("${app.auth.mode:sso}")
+    private String authMode;
+
+    public AuthController(UserService userService, ActiveDirectoryAuthenticator adAuthenticator) {
         this.userService = userService;
+        this.adAuthenticator = adAuthenticator;
     }
 
     private String absoluteUrl(jakarta.servlet.http.HttpServletRequest req, String pathAndQuery) {
@@ -63,19 +69,50 @@ public class AuthController {
             HttpSession session) {
 
         Map<String, Object> response = new HashMap<>();
-        User user = userService.validateUser(username, password);
+        User user;
+
+        if ("ad".equalsIgnoreCase(authMode)) {
+            ActiveDirectoryAuthenticator.AuthResult adResult = adAuthenticator.authenticate(username, password);
+            if (!adResult.success()) {
+                response.put("success", false);
+                response.put("message", adResult.message());
+                return ResponseEntity.status(401).body(response);
+            }
+
+            String clean = username != null ? username.trim() : "";
+            int at = clean.indexOf('@');
+            String shortUser = (at > 0 ? clean.substring(0, at) : clean).toLowerCase().trim();
+            int slash = shortUser.lastIndexOf('\\');
+            if (slash >= 0) shortUser = shortUser.substring(slash + 1).trim();
+
+            user = userService.getUserByUsername(shortUser);
+            if (user == null && clean.contains("@")) {
+                user = userService.getUserByEmail(clean);
+            }
+            if (user == null) {
+                user = userService.getUserByEmail(shortUser + "@fintrex.lk");
+            }
+            if (user == null) {
+                user = userService.getUserByEmail(shortUser + "@fintrexfinance.com");
+            }
+            if (user == null) {
+                response.put("success", false);
+                response.put("message", "AD login succeeded, but user '" + shortUser + "' is not registered in this portal.");
+                return ResponseEntity.status(403).body(response);
+            }
+        } else {
+            user = userService.validateUser(username, password);
+        }
 
         if (user != null) {
             session.removeAttribute("loggedOut"); // Clear logged out flag if set
             session.setAttribute("currentUser", user);
             session.setAttribute("permittedScreens", userService.getPermittedScreens(user.getUserTypeId()));
-            
+
             response.put("success", true);
             response.put("message", "Login successful!");
             return ResponseEntity.ok(response);
-            
         } else {
-            
             response.put("success", false);
             response.put("message", "Invalid username or password.");
             return ResponseEntity.badRequest().body(response);

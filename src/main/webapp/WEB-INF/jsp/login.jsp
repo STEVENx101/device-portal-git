@@ -2,6 +2,11 @@
 
 
     <%@page contentType="text/html" pageEncoding="UTF-8" %>
+    <%
+        boolean isUatEnv = Boolean.TRUE.equals(application.getAttribute("isUatEnv"));
+        String appAuthMode = application.getAttribute("authMode") != null ? String.valueOf(application.getAttribute("authMode")) : "sso";
+        boolean isAdAuth = "ad".equalsIgnoreCase(appAuthMode);
+    %>
         <!DOCTYPE html>
         <html lang="en-US" dir="ltr">
 
@@ -10,7 +15,7 @@
             <meta http-equiv="X-UA-Compatible" content="IE=edge">
             <meta name="viewport" content="width=device-width, initial-scale=1">
 
-            <title>Fintrex | Dashboard &amp; Device Finance Portal</title>
+            <title><%= isUatEnv ? "[UAT] " : "" %>Fintrex | Dashboard &amp; Device Finance Portal</title>
 
             <link rel="apple-touch-icon" sizes="180x180"
                 href="${pageContext.request.contextPath}/assets/img/favicons/apple-touch-icon.png">
@@ -182,17 +187,36 @@
                                         <div class="col-md-7 d-flex flex-center">
                                             <div class="p-4 p-md-5 flex-grow-1">
                                                 <div class="row flex-between-center">
-                                                    <div class="col-auto mb-3">
-                                                        <h3>LOGIN</h3>
+                                                    <div class="col-auto mb-3 d-flex align-items-center gap-2">
+                                                        <h3 class="mb-0">LOGIN</h3>
+                                                        <% if (isUatEnv) { %>
+                                                            <span class="badge" style="background:#f59e0b;color:#111827;font-size:0.72rem;font-weight:800;letter-spacing:0.06em;padding:5px 10px;border-radius:999px;">UAT ENVIRONMENT</span>
+                                                        <% } %>
                                                     </div>
                                                 </div>
                                                 <div id="error-message" class="alert alert-danger p-2 fs--1"
                                                     style="display: none;"></div>
 
-                                                <button id="ssoLoginBtn" class="btn btn-sso d-block w-100"
-                                                    type="button">
-                                                    <span class="fas fa-key me-2"></span>Login with SSO
-                                                </button>
+                                                <% if (isAdAuth) { %>
+                                                    <form id="adLoginForm">
+                                                        <div class="mb-3">
+                                                            <label class="form-label fs--1 fw-semi-bold" for="adUsername">Username</label>
+                                                            <input class="form-control" id="adUsername" name="username" type="text" placeholder="Enter username" required autofocus autocomplete="username" />
+                                                        </div>
+                                                        <div class="mb-3">
+                                                            <label class="form-label fs--1 fw-semi-bold" for="adPassword">Password</label>
+                                                            <input class="form-control" id="adPassword" name="password" type="password" placeholder="Enter password" required autocomplete="current-password" />
+                                                        </div>
+                                                        <button id="adLoginBtn" class="btn btn-sso d-block w-100 mt-3" type="submit">
+                                                            <span class="fas fa-sign-in-alt me-2"></span>Login
+                                                        </button>
+                                                    </form>
+                                                <% } else { %>
+                                                    <button id="ssoLoginBtn" class="btn btn-sso d-block w-100"
+                                                        type="button">
+                                                        <span class="fas fa-key me-2"></span>Login with SSO
+                                                    </button>
+                                                <% } %>
                                             </div>
                                         </div>
                                     </div>
@@ -280,12 +304,60 @@
                     redirectToLoginSSO();
                 }
 
-                document.getElementById('ssoLoginBtn').addEventListener('click', handleSSOClick);
+                const ssoBtnEl = document.getElementById('ssoLoginBtn');
+                if (ssoBtnEl) {
+                    ssoBtnEl.addEventListener('click', handleSSOClick);
+                    // Auto-trigger callback if returning from SSO server
+                    const urlParams = new URLSearchParams(window.location.search);
+                    if (urlParams.get('sso') === 'true') {
+                        handleSSOClick();
+                    }
+                }
 
-                // Auto-trigger callback if returning from SSO server
-                const urlParams = new URLSearchParams(window.location.search);
-                if (urlParams.get('sso') === 'true') {
-                    handleSSOClick();
+                const adForm = document.getElementById('adLoginForm');
+                if (adForm) {
+                    adForm.addEventListener('submit', async function (e) {
+                        e.preventDefault();
+                        const errorDiv = document.getElementById('error-message');
+                        const btn = document.getElementById('adLoginBtn');
+                        if (errorDiv) errorDiv.style.display = 'none';
+
+                        const username = document.getElementById('adUsername').value.trim();
+                        const password = document.getElementById('adPassword').value;
+
+                        btn.disabled = true;
+                        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status"></span>Signing in...';
+
+                        try {
+                            const body = new URLSearchParams();
+                            body.append('username', username);
+                            body.append('password', password);
+
+                            const res = await fetch(CTX + '/login', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                                credentials: 'same-origin',
+                                body: body.toString()
+                            });
+                            const data = await res.json();
+                            if (res.ok && data.success) {
+                                window.location.replace(CTX + getRedirectTarget());
+                                return;
+                            }
+                            if (errorDiv) {
+                                errorDiv.textContent = data.message || 'Invalid username or password.';
+                                errorDiv.style.display = 'block';
+                            }
+                        } catch (err) {
+                            if (errorDiv) {
+                                errorDiv.textContent = 'Login request failed: ' + err.message;
+                                errorDiv.style.display = 'block';
+                            }
+                        } finally {
+                            btn.disabled = false;
+                            btn.innerHTML = '<span class="fas fa-sign-in-alt me-2"></span>Login';
+                        }
+                    });
                 }
             </script>
         </body>

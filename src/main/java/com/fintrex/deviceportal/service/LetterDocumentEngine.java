@@ -1,23 +1,29 @@
 package com.fintrex.deviceportal.service;
 
+import com.itextpdf.io.font.constants.StandardFonts;
 import com.itextpdf.io.image.ImageDataFactory;
 import com.itextpdf.kernel.colors.Color;
 import com.itextpdf.kernel.colors.ColorConstants;
 import com.itextpdf.kernel.colors.DeviceRgb;
+import com.itextpdf.kernel.font.PdfFont;
+import com.itextpdf.kernel.font.PdfFontFactory;
+import com.itextpdf.kernel.geom.PageSize;
 import com.itextpdf.kernel.pdf.PdfDocument;
 import com.itextpdf.kernel.pdf.PdfWriter;
 import com.itextpdf.layout.Document;
 import com.itextpdf.layout.borders.Border;
-import com.itextpdf.layout.element.Cell;
-import com.itextpdf.layout.element.Image;
-import com.itextpdf.layout.element.Paragraph;
-import com.itextpdf.layout.element.Table;
-import com.itextpdf.layout.element.Text;
+import com.itextpdf.layout.borders.SolidBorder;
+import com.itextpdf.layout.element.*;
+import com.itextpdf.layout.properties.AreaBreakType;
+import com.itextpdf.layout.properties.TabAlignment;
 import com.itextpdf.layout.properties.TextAlignment;
 import com.itextpdf.layout.properties.UnitValue;
 import com.itextpdf.layout.properties.VerticalAlignment;
 import org.apache.poi.xwpf.usermodel.*;
+import org.apache.xmlbeans.XmlCursor;
+import org.apache.xmlbeans.XmlObject;
 import org.openxmlformats.schemas.drawingml.x2006.picture.CTPicture;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -29,16 +35,22 @@ import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
- * Unified pure-Java DOCX-to-PDF and filled-DOCX generator supporting all three
- * print modes (FULL_DOCUMENT, DOC_FORMAT, PRE_PRINTED) with split-run placeholder
- * normalization.
+ * High-fidelity DOCX-to-PDF and filled-DOCX generator supporting all three
+ * print modes (FULL_DOCUMENT, DOC_FORMAT, PRE_PRINTED).
+ *
+ * Preserves exact DOCX page size, page margins, paragraph spacing/indents/alignment,
+ * tab stops, line/page breaks, run font sizes/families, table grid column widths,
+ * cell borders (respecting 'none'/'nil'), colspan (gridSpan), and empty spacer lines.
  */
 @Component
 public class LetterDocumentEngine {
 
     private static final Logger log = LoggerFactory.getLogger(LetterDocumentEngine.class);
+    private static final float TWIPS_PER_PT = 20f;
 
     public enum RenderMode {
         FULL_DOCUMENT,
@@ -56,22 +68,38 @@ public class LetterDocumentEngine {
     }
 
     public byte[] generatePdf(Path templatePath, Map<String, String> placeholders, RenderMode mode, int baseFontSize) {
+        // 1. If LibreOffice (soffice) is available on the host, convert the filled DOCX directly for 100% pixel-identical Word layout
+        byte[] loPdf = tryConvertViaLibreOffice(templatePath, placeholders, mode);
+        if (loPdf != null) {
+            return loPdf;
+        }
+
+        // 2. High-fidelity pure-Java iText 7 renderer reading exact DOCX geometry, margins, spacing, tabs & table grids
         List<Map.Entry<String, String>> sortedPlaceholders = sortByKeyLengthDesc(placeholders);
 
         try (InputStream fis = Files.newInputStream(templatePath);
              ByteArrayOutputStream baos = new ByteArrayOutputStream();
              XWPFDocument document = new XWPFDocument(fis);
              PdfWriter writer = new PdfWriter(baos);
-             PdfDocument pdfDocument = new PdfDocument(writer);
-             Document pdfDoc = new Document(pdfDocument)) {
+             PdfDocument pdfDocument = new PdfDocument(writer)) {
+
+            PageSize pageSize = extractPageSize(document);
+            float[] margins = extractPageMargins(document); // top, right, bottom, left (pt)
+            float printableWidth = pageSize.getWidth() - margins[1] - margins[3];
+
+            Document pdfDoc = new Document(pdfDocument, pageSize);
+            pdfDoc.setMargins(margins[0], margins[1], margins[2], margins[3]);
+
+            PdfFont defaultFont = PdfFontFactory.createFont(StandardFonts.HELVETICA);
+            pdfDoc.setFont(defaultFont);
 
             boolean hasContent = false;
             for (IBodyElement element : document.getBodyElements()) {
                 if (element.getElementType() == BodyElementType.PARAGRAPH) {
-                    processParagraph((XWPFParagraph) element, sortedPlaceholders, mode, pdfDoc, baseFontSize);
+                    processParagraph((XWPFParagraph) element, sortedPlaceholders, mode, pdfDoc, baseFontSize, printableWidth);
                     hasContent = true;
                 } else if (element.getElementType() == BodyElementType.TABLE) {
-                    processTable((XWPFTable) element, sortedPlaceholders, mode, pdfDoc, baseFontSize);
+                    processTable((XWPFTable) element, sortedPlaceholders, mode, pdfDoc, baseFontSize, printableWidth);
                     hasContent = true;
                 }
             }
@@ -85,6 +113,68 @@ public class LetterDocumentEngine {
         } catch (IOException e) {
             throw new RuntimeException("Failed to generate PDF from template " + templatePath.getFileName() + ": " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Attempts native DOCX->PDF conversion via LibreOffice if installed on the server.
+     * Returns null silently if LibreOffice is not installed, falling back to pure-Java iText 7.
+     */
+    private byte[] tryConvertViaLibreOffice(Path templatePath, Map<String, String> placeholders, RenderMode mode) {
+        String soffice = findLibreOfficeExecutable();
+        if (soffice == null) {
+            return null;
+        }
+        Path tempDir = null;
+        try {
+            byte[] filledDocx = generateDocx(templatePath, placeholders, mode);
+            tempDir = Files.createTempDirectory("letter_lo_");
+            Path inDocx = tempDir.resolve("letter.docx");
+            Files.write(inDocx, filledDocx);
+
+            ProcessBuilder pb = new ProcessBuilder(
+                    soffice, "--headless", "--norestore", "--nofirststartwizard",
+                    "--convert-to", "pdf",
+                    "--outdir", tempDir.toAbsolutePath().toString(),
+                    inDocx.toAbsolutePath().toString()
+            );
+            pb.redirectErrorStream(true);
+            Process proc = pb.start();
+            boolean finished = proc.waitFor(30, TimeUnit.SECONDS);
+            if (!finished) {
+                proc.destroyForcibly();
+                return null;
+            }
+            Path outPdf = tempDir.resolve("letter.pdf");
+            if (proc.exitValue() == 0 && Files.exists(outPdf)) {
+                return Files.readAllBytes(outPdf);
+            }
+        } catch (Exception e) {
+            log.debug("LibreOffice conversion unavailable, using iText fallback: {}", e.getMessage());
+        } finally {
+            if (tempDir != null) {
+                try (var walk = Files.walk(tempDir)) {
+                    walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                        try { Files.deleteIfExists(p); } catch (Exception ignored) {}
+                    });
+                } catch (Exception ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private String findLibreOfficeExecutable() {
+        String[] candidates = {
+                "C:\\Program Files\\LibreOffice\\program\\soffice.exe",
+                "C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe",
+                "/usr/bin/soffice",
+                "/usr/bin/libreoffice"
+        };
+        for (String c : candidates) {
+            if (Files.isExecutable(Path.of(c))) {
+                return c;
+            }
+        }
+        return null;
     }
 
     public byte[] generateDocx(Path templatePath, Map<String, String> placeholders, RenderMode mode) {
@@ -118,13 +208,20 @@ public class LetterDocumentEngine {
             List<Map.Entry<String, String>> sortedPlaceholders,
             RenderMode mode,
             Document pdfDoc,
-            int baseFontSize) {
+            int baseFontSize,
+            float printableWidth) {
 
-        Paragraph pdfParagraph = new Paragraph();
-        pdfParagraph.setTextAlignment(mapAlignment(paragraph.getAlignment(), TextAlignment.JUSTIFIED));
+        if (paragraph.isPageBreak()) {
+            pdfDoc.add(new AreaBreak(AreaBreakType.NEXT_PAGE));
+        }
 
-        // Normalize split runs if a placeholder spans across adjacent runs
+        Paragraph pdfParagraph = createStyledParagraph(paragraph, baseFontSize, false);
+        applyTabStops(pdfParagraph, paragraph, printableWidth);
+
         consolidateSplitPlaceholderRuns(paragraph, sortedPlaceholders);
+
+        boolean hasVisibleElement = false;
+        boolean triggerPageBreakAfter = false;
 
         for (XWPFRun run : paragraph.getRuns()) {
             // Embedded images
@@ -141,25 +238,50 @@ public class LetterDocumentEngine {
                     if (mode == RenderMode.PRE_PRINTED) {
                         img.setOpacity(0f);
                     }
-                    pdfDoc.add(img);
+                    pdfParagraph.add(img);
+                    hasVisibleElement = true;
                 } catch (Exception e) {
                     log.debug("Skipping embedded image sizing: {}", e.getMessage());
                 }
             }
 
-            String text = run.getText(0);
-            if (text == null) {
-                continue;
-            }
-
-            List<TextSegment> segments = splitAndReplace(text, sortedPlaceholders);
-            for (TextSegment seg : segments) {
-                Text pdfText = buildPdfText(seg.text, seg.isPlaceholder, run, mode, baseFontSize, false);
-                pdfParagraph.add(pdfText);
+            List<RunPiece> pieces = extractRunPieces(run);
+            for (RunPiece piece : pieces) {
+                switch (piece.type) {
+                    case PAGE_BREAK -> triggerPageBreakAfter = true;
+                    case LINE_BREAK -> {
+                        pdfParagraph.add(new Text("\n"));
+                        hasVisibleElement = true;
+                    }
+                    case TAB -> {
+                        pdfParagraph.add(new Tab());
+                        hasVisibleElement = true;
+                    }
+                    case TEXT -> {
+                        if (piece.text != null && !piece.text.isEmpty()) {
+                            List<TextSegment> segments = splitAndReplace(piece.text, sortedPlaceholders);
+                            for (TextSegment seg : segments) {
+                                Text pdfText = buildPdfText(seg.text, seg.isPlaceholder, run, mode, baseFontSize, false);
+                                pdfParagraph.add(pdfText);
+                                hasVisibleElement = true;
+                            }
+                        }
+                    }
+                }
             }
         }
 
+        // Preserve blank spacer paragraphs so vertical alignment matches Word
+        if (!hasVisibleElement) {
+            Text spacer = new Text("\u00A0").setFontSize((float) baseFontSize);
+            pdfParagraph.add(spacer);
+        }
+
         pdfDoc.add(pdfParagraph);
+
+        if (triggerPageBreakAfter) {
+            pdfDoc.add(new AreaBreak(AreaBreakType.NEXT_PAGE));
+        }
     }
 
     private void processTable(
@@ -167,69 +289,131 @@ public class LetterDocumentEngine {
             List<Map.Entry<String, String>> sortedPlaceholders,
             RenderMode mode,
             Document pdfDoc,
-            int baseFontSize) {
+            int baseFontSize,
+            float printableWidth) {
 
-        if (table.getNumberOfRows() == 0) {
+        List<XWPFTableRow> rows = table.getRows();
+        if (rows == null || rows.isEmpty()) {
             return;
         }
 
-        XWPFTableRow firstRow = table.getRow(0);
-        int numColumns = firstRow.getTableCells().size();
-        if (numColumns == 0) {
+        // 1. Determine exact column widths from <w:tblGrid><w:gridCol>, fallback to first row cell widths
+        float[] colWidthsPt = extractTableGridWidthsPt(table);
+        if (colWidthsPt.length == 0) {
             return;
         }
 
-        float[] colRel = new float[numColumns];
-        float totalRaw = 0f;
-        for (int i = 0; i < numColumns; i++) {
-            XWPFTableCell cell = firstRow.getCell(i);
-            long raw = extractCellWidthDxa(cell);
-            if (raw <= 0) raw = 1L;
-            colRel[i] = raw;
-            totalRaw += raw;
+        // Scale down proportionally only if table exceeds printable page width
+        float totalPt = 0f;
+        for (float w : colWidthsPt) totalPt += w;
+        if (totalPt > printableWidth && totalPt > 0) {
+            float scale = printableWidth / totalPt;
+            for (int i = 0; i < colWidthsPt.length; i++) {
+                colWidthsPt[i] *= scale;
+            }
+            totalPt = printableWidth;
         }
 
-        float[] colPercents = new float[numColumns];
-        for (int i = 0; i < numColumns; i++) {
-            colPercents[i] = (colRel[i] / totalRaw) * 100f;
+        Table pdfTable = new Table(UnitValue.createPointArray(colWidthsPt));
+        pdfTable.setWidth(UnitValue.createPointValue(totalPt));
+        pdfTable.setFixedLayout();
+        pdfTable.setMarginTop(0f);
+        pdfTable.setMarginBottom(0f);
+
+        // Table horizontal alignment (center / right / left)
+        try {
+            if (table.getCTTbl().getTblPr() != null && table.getCTTbl().getTblPr().getJc() != null) {
+                STJcTable.Enum jc = table.getCTTbl().getTblPr().getJc().getVal();
+                if (jc == STJcTable.CENTER) {
+                    pdfTable.setHorizontalAlignment(com.itextpdf.layout.properties.HorizontalAlignment.CENTER);
+                } else if (jc == STJcTable.RIGHT) {
+                    pdfTable.setHorizontalAlignment(com.itextpdf.layout.properties.HorizontalAlignment.RIGHT);
+                }
+            }
+        } catch (Exception ignored) {
         }
 
-        Table pdfTable = new Table(UnitValue.createPercentArray(colPercents)).useAllAvailableWidth();
-        boolean tableHasBorders = hasTableBorders(table);
+        // Determine actual visible table-level borders (ignoring 'none' and 'nil')
+        Border[] tblBorders = extractTableDefaultBorders(table); // top, right, bottom, left, insideH, insideV
+        float[] tblMargins = extractTableCellMargins(table);     // top, right, bottom, left (pt)
 
-        for (XWPFTableRow row : table.getRows()) {
+        int numRows = rows.size();
+        for (int rIdx = 0; rIdx < numRows; rIdx++) {
+            XWPFTableRow row = rows.get(rIdx);
             float rowHeightPoints = extractRowHeightPoints(row);
+            List<XWPFTableCell> cells = row.getTableCells();
 
-            for (XWPFTableCell cell : row.getTableCells()) {
-                Paragraph cellParagraph = new Paragraph();
-                TextAlignment alignment = TextAlignment.LEFT;
+            int colCursor = 0;
+            for (int cIdx = 0; cIdx < cells.size(); cIdx++) {
+                XWPFTableCell cell = cells.get(cIdx);
+                int colSpan = extractGridSpan(cell);
+                if (colSpan < 1) colSpan = 1;
+
+                // Skip continuation cells of vertical merges (vMerge without restart)
+                if (isVerticalMergeContinuation(cell)) {
+                    colCursor += colSpan;
+                    continue;
+                }
+                int rowSpan = computeRowSpan(rows, rIdx, colCursor);
+
+                Cell pdfCell = new Cell(rowSpan, colSpan);
+                pdfCell.setPaddingTop(tblMargins[0]);
+                pdfCell.setPaddingRight(tblMargins[1]);
+                pdfCell.setPaddingBottom(tblMargins[2]);
+                pdfCell.setPaddingLeft(tblMargins[3]);
 
                 List<XWPFParagraph> cellParagraphs = cell.getParagraphs();
                 for (int pIdx = 0; pIdx < cellParagraphs.size(); pIdx++) {
                     XWPFParagraph paragraph = cellParagraphs.get(pIdx);
+                    Paragraph cellP = createStyledParagraph(paragraph, baseFontSize, true);
                     consolidateSplitPlaceholderRuns(paragraph, sortedPlaceholders);
 
+                    boolean hasText = false;
                     for (XWPFRun run : paragraph.getRuns()) {
-                        String text = run.getText(0);
-                        if (text == null) continue;
-                        List<TextSegment> segments = splitAndReplace(text, sortedPlaceholders);
-                        for (TextSegment seg : segments) {
-                            cellParagraph.add(buildPdfText(seg.text, seg.isPlaceholder, run, mode, baseFontSize, true));
+                        for (XWPFPicture picture : run.getEmbeddedPictures()) {
+                            try {
+                                byte[] imageBytes = picture.getPictureData().getData();
+                                CTPicture ctPicture = picture.getCTPicture();
+                                long widthEMU = ctPicture.getSpPr().getXfrm().getExt().getCx();
+                                long heightEMU = ctPicture.getSpPr().getXfrm().getExt().getCy();
+                                Image img = new Image(ImageDataFactory.create(imageBytes));
+                                img.setWidth(widthEMU / 12700f);
+                                img.setHeight(heightEMU / 12700f);
+                                if (mode == RenderMode.PRE_PRINTED) img.setOpacity(0f);
+                                cellP.add(img);
+                                hasText = true;
+                            } catch (Exception ignored) {
+                            }
+                        }
+
+                        for (RunPiece piece : extractRunPieces(run)) {
+                            if (piece.type == PieceType.LINE_BREAK) {
+                                cellP.add(new Text("\n"));
+                                hasText = true;
+                            } else if (piece.type == PieceType.TAB) {
+                                cellP.add(new Text("    "));
+                                hasText = true;
+                            } else if (piece.type == PieceType.TEXT && piece.text != null && !piece.text.isEmpty()) {
+                                List<TextSegment> segments = splitAndReplace(piece.text, sortedPlaceholders);
+                                for (TextSegment seg : segments) {
+                                    cellP.add(buildPdfText(seg.text, seg.isPlaceholder, run, mode, baseFontSize, true));
+                                    hasText = true;
+                                }
+                            }
                         }
                     }
 
-                    if (pIdx < cellParagraphs.size() - 1) {
-                        cellParagraph.add("\n");
+                    if (!hasText && cellParagraphs.size() > 1) {
+                        cellP.add(new Text("\u00A0").setFontSize((float) baseFontSize));
                     }
-                    alignment = mapAlignment(paragraph.getAlignment(), TextAlignment.LEFT);
+                    pdfCell.add(cellP);
                 }
 
-                cellParagraph.setTextAlignment(alignment);
-                Cell pdfCell = new Cell().add(cellParagraph);
                 if (rowHeightPoints > 0) {
                     pdfCell.setMinHeight(rowHeightPoints);
                 }
 
+                // Vertical alignment
                 try {
                     XWPFTableCell.XWPFVertAlign vert = cell.getVerticalAlignment();
                     if (vert != null) {
@@ -242,20 +426,150 @@ public class LetterDocumentEngine {
                 } catch (Exception ignored) {
                 }
 
-                if (!tableHasBorders || mode == RenderMode.PRE_PRINTED) {
+                // Exact per-edge borders (honoring none/nil + PRE_PRINTED mode)
+                if (mode == RenderMode.PRE_PRINTED) {
                     pdfCell.setBorder(Border.NO_BORDER);
-                }
-
-                long widthDxa = extractCellWidthDxa(cell);
-                if (widthDxa > 0) {
-                    pdfCell.setMinWidth(widthDxa / 20f);
+                } else {
+                    applyCellBorders(pdfCell, cell, tblBorders, rIdx == 0, rIdx + rowSpan >= numRows, cIdx == 0, cIdx == cells.size() - 1);
+                    applyCellShading(pdfCell, cell);
                 }
 
                 pdfTable.addCell(pdfCell);
+                colCursor += colSpan;
             }
         }
 
         pdfDoc.add(pdfTable);
+    }
+
+    private Paragraph createStyledParagraph(XWPFParagraph paragraph, int baseFontSize, boolean inTable) {
+        Paragraph p = new Paragraph();
+        // Word default alignment is LEFT (not JUSTIFIED!)
+        p.setTextAlignment(mapAlignment(paragraph.getAlignment(), TextAlignment.LEFT));
+
+        // Spacing before/after in twips (1pt = 20 twips)
+        float spaceBefore = 0f;
+        float spaceAfter = 0f;
+        if (paragraph.getSpacingBefore() >= 0) {
+            spaceBefore = paragraph.getSpacingBefore() / TWIPS_PER_PT;
+        }
+        if (paragraph.getSpacingAfter() >= 0) {
+            spaceAfter = paragraph.getSpacingAfter() / TWIPS_PER_PT;
+        }
+        p.setMarginTop(spaceBefore);
+        p.setMarginBottom(spaceAfter);
+
+        // Line spacing
+        try {
+            if (paragraph.getCTP() != null && paragraph.getCTP().getPPr() != null
+                    && paragraph.getCTP().getPPr().getSpacing() != null) {
+                CTSpacing sp = paragraph.getCTP().getPPr().getSpacing();
+                if (sp.getLine() != null) {
+                    float lineVal = Float.parseFloat(sp.getLine().toString());
+                    STLineSpacingRule.Enum rule = sp.getLineRule();
+                    if (rule == STLineSpacingRule.EXACT || rule == STLineSpacingRule.AT_LEAST) {
+                        p.setFixedLeading(lineVal / TWIPS_PER_PT);
+                    } else {
+                        // Auto rule: 240 = single spacing (1.0), 276 = 1.15, 360 = 1.5
+                        float mult = Math.max(0.9f, lineVal / 240f);
+                        p.setMultipliedLeading(mult);
+                    }
+                } else {
+                    p.setMultipliedLeading(inTable ? 1.05f : 1.08f);
+                }
+            } else {
+                p.setMultipliedLeading(inTable ? 1.05f : 1.08f);
+            }
+        } catch (Exception e) {
+            p.setMultipliedLeading(inTable ? 1.05f : 1.08f);
+        }
+
+        // Paragraph indentation (left, right, firstLine, hanging)
+        try {
+            int indLeft = paragraph.getIndentationLeft();
+            if (indLeft > 0) p.setMarginLeft(indLeft / TWIPS_PER_PT);
+
+            int indRight = paragraph.getIndentationRight();
+            if (indRight > 0) p.setMarginRight(indRight / TWIPS_PER_PT);
+
+            int firstLine = paragraph.getIndentationFirstLine();
+            if (firstLine > 0) {
+                p.setFirstLineIndent(firstLine / TWIPS_PER_PT);
+            } else {
+                int hanging = paragraph.getIndentationHanging();
+                if (hanging > 0) {
+                    p.setFirstLineIndent(-(hanging / TWIPS_PER_PT));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        return p;
+    }
+
+    private void applyTabStops(Paragraph pdfParagraph, XWPFParagraph paragraph, float printableWidth) {
+        List<TabStop> stops = new ArrayList<>();
+        try {
+            if (paragraph.getCTP() != null && paragraph.getCTP().getPPr() != null
+                    && paragraph.getCTP().getPPr().getTabs() != null) {
+                for (CTTabStop ts : paragraph.getCTP().getPPr().getTabs().getTabList()) {
+                    if (ts.getVal() == STTabJc.CLEAR) continue;
+                    float posPt = Float.parseFloat(ts.getPos().toString()) / TWIPS_PER_PT;
+                    TabAlignment align = TabAlignment.LEFT;
+                    if (ts.getVal() == STTabJc.CENTER) align = TabAlignment.CENTER;
+                    else if (ts.getVal() == STTabJc.RIGHT) align = TabAlignment.RIGHT;
+                    stops.add(new TabStop(posPt, align));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        // Add Word default 0.5 inch (36pt) tab stops across remaining width
+        float lastPos = stops.isEmpty() ? 0f : stops.get(stops.size() - 1).getTabPosition();
+        for (float pos = ((int) (lastPos / 36f) + 1) * 36f; pos <= printableWidth; pos += 36f) {
+            stops.add(new TabStop(pos, TabAlignment.LEFT));
+        }
+        pdfParagraph.addTabStops(stops);
+    }
+
+    private enum PieceType { TEXT, TAB, LINE_BREAK, PAGE_BREAK }
+    private record RunPiece(PieceType type, String text) {}
+
+    private List<RunPiece> extractRunPieces(XWPFRun run) {
+        List<RunPiece> pieces = new ArrayList<>();
+        CTR ctr = run.getCTR();
+        if (ctr == null) {
+            String t = run.getText(0);
+            if (t != null && !t.isEmpty()) pieces.add(new RunPiece(PieceType.TEXT, t));
+            return pieces;
+        }
+        try (XmlCursor cursor = ctr.newCursor()) {
+            if (cursor.toFirstChild()) {
+                do {
+                    XmlObject obj = cursor.getObject();
+                    String localName = cursor.getName() != null ? cursor.getName().getLocalPart() : "";
+                    if ("t".equals(localName)) {
+                        String val = cursor.getTextValue();
+                        if (val != null && !val.isEmpty()) {
+                            pieces.add(new RunPiece(PieceType.TEXT, val));
+                        }
+                    } else if ("tab".equals(localName)) {
+                        pieces.add(new RunPiece(PieceType.TAB, "\t"));
+                    } else if ("cr".equals(localName)) {
+                        pieces.add(new RunPiece(PieceType.LINE_BREAK, "\n"));
+                    } else if ("br".equals(localName)) {
+                        if (obj instanceof CTBr br && br.getType() == STBrType.PAGE) {
+                            pieces.add(new RunPiece(PieceType.PAGE_BREAK, ""));
+                        } else {
+                            pieces.add(new RunPiece(PieceType.LINE_BREAK, "\n"));
+                        }
+                    }
+                } while (cursor.toNextSibling());
+            }
+        } catch (Exception e) {
+            String t = run.getText(0);
+            if (t != null && !t.isEmpty()) pieces.add(new RunPiece(PieceType.TEXT, t));
+        }
+        return pieces;
     }
 
     private Text buildPdfText(
@@ -268,7 +582,6 @@ public class LetterDocumentEngine {
 
         Text pdfText = new Text(text);
 
-        // Color logic by mode
         if (mode == RenderMode.PRE_PRINTED) {
             pdfText.setFontColor(isPlaceholder ? ColorConstants.BLACK : ColorConstants.WHITE);
         } else if (mode == RenderMode.DOC_FORMAT) {
@@ -281,19 +594,26 @@ public class LetterDocumentEngine {
             applyRunColor(pdfText, run);
         }
 
-        // Font size rules matching legacy letter templates
-        if (!inTable && text.contains("Sale of Vehicle")) {
-            pdfText.setFontSize(22f).setBold();
-        } else if (!inTable && text.contains("Details of Vehicle")) {
-            pdfText.setFontSize(11f).setBold();
-        } else if (!inTable && text.contains("Rs.100 Stamp to be placed")) {
-            pdfText.setFontSize(6f).setBold();
-        } else if (!inTable && text.contains("DUPLICATE") && text.contains("LETTER OF OFFER")) {
-            pdfText.setFontSize(9f).setBold();
-        } else if (isPlaceholder) {
-            pdfText.setFontSize(inTable ? (float) baseFontSize : 9f);
-        } else {
-            pdfText.setFontSize((float) baseFontSize);
+        // Use actual run font size from DOCX when present; fallback to baseFontSize
+        float resolvedFontSize = (float) baseFontSize;
+        Double runFontSize = run.getFontSizeAsDouble();
+        if (runFontSize != null && runFontSize > 0) {
+            resolvedFontSize = runFontSize.floatValue();
+        }
+        pdfText.setFontSize(resolvedFontSize);
+
+        // Match serif vs sans-serif family from DOCX
+        try {
+            String family = run.getFontFamily();
+            if (family != null) {
+                String fl = family.toLowerCase(Locale.ROOT);
+                if (fl.contains("times") || fl.contains("georgia") || fl.contains("cambria") || fl.contains("serif")) {
+                    pdfText.setFont(PdfFontFactory.createFont(StandardFonts.TIMES_ROMAN));
+                } else if (fl.contains("courier") || fl.contains("consolas") || fl.contains("mono")) {
+                    pdfText.setFont(PdfFontFactory.createFont(StandardFonts.COURIER));
+                }
+            }
+        } catch (Exception ignored) {
         }
 
         if (run.isBold()) {
@@ -310,7 +630,7 @@ public class LetterDocumentEngine {
 
     private void applyRunColor(Text pdfText, XWPFRun run) {
         String hex = run.getColor();
-        if (hex != null && hex.length() == 6) {
+        if (hex != null && hex.length() == 6 && !"auto".equalsIgnoreCase(hex)) {
             try {
                 Color color = new DeviceRgb(
                         Integer.parseInt(hex.substring(0, 2), 16),
@@ -322,10 +642,220 @@ public class LetterDocumentEngine {
         }
     }
 
-    /**
-     * If Word fragmented a placeholder key across multiple adjacent runs (e.g. "cFull" + "Name"),
-     * merge the text into the first run of the paragraph while preserving its styling.
-     */
+    private PageSize extractPageSize(XWPFDocument doc) {
+        try {
+            CTSectPr sectPr = doc.getDocument().getBody().getSectPr();
+            if (sectPr != null && sectPr.getPgSz() != null) {
+                CTPageSz sz = sectPr.getPgSz();
+                if (sz.getW() != null && sz.getH() != null) {
+                    float w = Float.parseFloat(sz.getW().toString()) / TWIPS_PER_PT;
+                    float h = Float.parseFloat(sz.getH().toString()) / TWIPS_PER_PT;
+                    if (w > 100 && h > 100) {
+                        return new PageSize(w, h);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return PageSize.A4;
+    }
+
+    private float[] extractPageMargins(XWPFDocument doc) {
+        float[] m = {72f, 72f, 72f, 72f}; // top, right, bottom, left
+        try {
+            CTSectPr sectPr = doc.getDocument().getBody().getSectPr();
+            if (sectPr != null && sectPr.getPgMar() != null) {
+                CTPageMar mar = sectPr.getPgMar();
+                if (mar.getTop() != null) m[0] = Float.parseFloat(mar.getTop().toString()) / TWIPS_PER_PT;
+                if (mar.getRight() != null) m[1] = Float.parseFloat(mar.getRight().toString()) / TWIPS_PER_PT;
+                if (mar.getBottom() != null) m[2] = Float.parseFloat(mar.getBottom().toString()) / TWIPS_PER_PT;
+                if (mar.getLeft() != null) m[3] = Float.parseFloat(mar.getLeft().toString()) / TWIPS_PER_PT;
+            }
+        } catch (Exception ignored) {
+        }
+        return m;
+    }
+
+    private float[] extractTableGridWidthsPt(XWPFTable table) {
+        try {
+            CTTblGrid grid = table.getCTTbl().getTblGrid();
+            if (grid != null && grid.sizeOfGridColArray() > 0) {
+                float[] widths = new float[grid.sizeOfGridColArray()];
+                for (int i = 0; i < widths.length; i++) {
+                    Object wObj = grid.getGridColArray(i).getW();
+                    float w = wObj != null ? Float.parseFloat(wObj.toString()) / TWIPS_PER_PT : 50f;
+                    widths[i] = Math.max(8f, w);
+                }
+                return widths;
+            }
+        } catch (Exception ignored) {
+        }
+        XWPFTableRow firstRow = table.getRow(0);
+        if (firstRow == null) return new float[0];
+        List<XWPFTableCell> cells = firstRow.getTableCells();
+        float[] widths = new float[cells.size()];
+        for (int i = 0; i < cells.size(); i++) {
+            long dxa = extractCellWidthDxa(cells.get(i));
+            widths[i] = dxa > 0 ? Math.max(8f, dxa / TWIPS_PER_PT) : 60f;
+        }
+        return widths;
+    }
+
+    private float[] extractTableCellMargins(XWPFTable table) {
+        float[] m = {0.5f, 2.5f, 0.5f, 2.5f}; // top, right, bottom, left
+        try {
+            CTTblPr pr = table.getCTTbl().getTblPr();
+            if (pr != null && pr.getTblCellMar() != null) {
+                CTTblCellMar cm = pr.getTblCellMar();
+                if (cm.getTop() != null && cm.getTop().getW() != null)
+                    m[0] = Float.parseFloat(cm.getTop().getW().toString()) / TWIPS_PER_PT;
+                if (cm.getRight() != null && cm.getRight().getW() != null)
+                    m[1] = Float.parseFloat(cm.getRight().getW().toString()) / TWIPS_PER_PT;
+                if (cm.getBottom() != null && cm.getBottom().getW() != null)
+                    m[2] = Float.parseFloat(cm.getBottom().getW().toString()) / TWIPS_PER_PT;
+                if (cm.getLeft() != null && cm.getLeft().getW() != null)
+                    m[3] = Float.parseFloat(cm.getLeft().getW().toString()) / TWIPS_PER_PT;
+            }
+        } catch (Exception ignored) {
+        }
+        return m;
+    }
+
+    private Border[] extractTableDefaultBorders(XWPFTable table) {
+        // [0]=top, [1]=right, [2]=bottom, [3]=left, [4]=insideH, [5]=insideV
+        Border[] b = new Border[6];
+        Arrays.fill(b, Border.NO_BORDER);
+        try {
+            CTTblPr pr = table.getCTTbl().getTblPr();
+            if (pr != null && pr.getTblBorders() != null) {
+                CTTblBorders tb = pr.getTblBorders();
+                b[0] = toPdfBorder(tb.getTop());
+                b[1] = toPdfBorder(tb.getRight());
+                b[2] = toPdfBorder(tb.getBottom());
+                b[3] = toPdfBorder(tb.getLeft());
+                b[4] = toPdfBorder(tb.getInsideH());
+                b[5] = toPdfBorder(tb.getInsideV());
+            }
+        } catch (Exception ignored) {
+        }
+        return b;
+    }
+
+    private void applyCellBorders(
+            Cell pdfCell, XWPFTableCell cell, Border[] tblBorders,
+            boolean isFirstRow, boolean isLastRow, boolean isFirstCol, boolean isLastCol) {
+
+        Border top = isFirstRow ? tblBorders[0] : tblBorders[4];
+        Border bottom = isLastRow ? tblBorders[2] : tblBorders[4];
+        Border left = isFirstCol ? tblBorders[3] : tblBorders[5];
+        Border right = isLastCol ? tblBorders[1] : tblBorders[5];
+
+        try {
+            CTTcPr tcPr = cell.getCTTc().getTcPr();
+            if (tcPr != null && tcPr.getTcBorders() != null) {
+                CTTcBorders cb = tcPr.getTcBorders();
+                if (cb.isSetTop()) top = toPdfBorder(cb.getTop());
+                if (cb.isSetRight()) right = toPdfBorder(cb.getRight());
+                if (cb.isSetBottom()) bottom = toPdfBorder(cb.getBottom());
+                if (cb.isSetLeft()) left = toPdfBorder(cb.getLeft());
+            }
+        } catch (Exception ignored) {
+        }
+
+        pdfCell.setBorderTop(top);
+        pdfCell.setBorderRight(right);
+        pdfCell.setBorderBottom(bottom);
+        pdfCell.setBorderLeft(left);
+    }
+
+    private Border toPdfBorder(CTBorder ctBorder) {
+        if (ctBorder == null || ctBorder.getVal() == null
+                || ctBorder.getVal() == STBorder.NONE
+                || ctBorder.getVal() == STBorder.NIL) {
+            return Border.NO_BORDER;
+        }
+        float widthPt = 0.5f;
+        try {
+            if (ctBorder.getSz() != null) {
+                widthPt = Math.max(0.4f, ctBorder.getSz().floatValue() / 8f);
+            }
+        } catch (Exception ignored) {
+        }
+        Color color = ColorConstants.BLACK;
+        try {
+            Object colObj = ctBorder.getColor();
+            if (colObj != null) {
+                String hex = colObj.toString();
+                if (hex.length() == 6 && !"auto".equalsIgnoreCase(hex)) {
+                    color = new DeviceRgb(
+                            Integer.parseInt(hex.substring(0, 2), 16),
+                            Integer.parseInt(hex.substring(2, 4), 16),
+                            Integer.parseInt(hex.substring(4, 6), 16));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return new SolidBorder(color, widthPt);
+    }
+
+    private void applyCellShading(Cell pdfCell, XWPFTableCell cell) {
+        try {
+            CTTcPr tcPr = cell.getCTTc().getTcPr();
+            if (tcPr != null && tcPr.getShd() != null && tcPr.getShd().getFill() != null) {
+                String hex = tcPr.getShd().getFill().toString();
+                if (hex.length() == 6 && !"auto".equalsIgnoreCase(hex) && !"FFFFFF".equalsIgnoreCase(hex)) {
+                    pdfCell.setBackgroundColor(new DeviceRgb(
+                            Integer.parseInt(hex.substring(0, 2), 16),
+                            Integer.parseInt(hex.substring(2, 4), 16),
+                            Integer.parseInt(hex.substring(4, 6), 16)));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private int extractGridSpan(XWPFTableCell cell) {
+        try {
+            if (cell.getCTTc().getTcPr() != null && cell.getCTTc().getTcPr().getGridSpan() != null) {
+                return cell.getCTTc().getTcPr().getGridSpan().getVal().intValue();
+            }
+        } catch (Exception ignored) {
+        }
+        return 1;
+    }
+
+    private boolean isVerticalMergeContinuation(XWPFTableCell cell) {
+        try {
+            if (cell.getCTTc().getTcPr() != null && cell.getCTTc().getTcPr().isSetVMerge()) {
+                STMerge.Enum val = cell.getCTTc().getTcPr().getVMerge().getVal();
+                return val == null || val == STMerge.CONTINUE;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private int computeRowSpan(List<XWPFTableRow> rows, int startRow, int targetCol) {
+        int span = 1;
+        for (int r = startRow + 1; r < rows.size(); r++) {
+            int col = 0;
+            boolean foundCont = false;
+            for (XWPFTableCell c : rows.get(r).getTableCells()) {
+                int gs = extractGridSpan(c);
+                if (col == targetCol) {
+                    if (isVerticalMergeContinuation(c)) {
+                        foundCont = true;
+                    }
+                    break;
+                }
+                col += gs;
+            }
+            if (foundCont) span++;
+            else break;
+        }
+        return span;
+    }
+
     private void consolidateSplitPlaceholderRuns(XWPFParagraph paragraph, List<Map.Entry<String, String>> sortedPlaceholders) {
         List<XWPFRun> runs = paragraph.getRuns();
         if (runs == null || runs.size() <= 1) {
@@ -359,9 +889,11 @@ public class LetterDocumentEngine {
             return;
         }
 
-        // Only merge runs that do not carry embedded pictures
-        boolean hasPictures = runs.stream().anyMatch(r -> !r.getEmbeddedPictures().isEmpty());
-        if (hasPictures) {
+        // Do not flatten runs if there are embedded pictures or tabs/breaks that would lose formatting
+        boolean hasSpecial = runs.stream().anyMatch(r ->
+                !r.getEmbeddedPictures().isEmpty()
+                || (r.getCTR() != null && (r.getCTR().sizeOfTabArray() > 0 || r.getCTR().sizeOfBrArray() > 0)));
+        if (hasSpecial) {
             return;
         }
 
@@ -386,7 +918,9 @@ public class LetterDocumentEngine {
             String updated = text;
             for (Map.Entry<String, String> entry : sortedPlaceholders) {
                 if (updated.contains(entry.getKey())) {
-                    String replacement = (mode == RenderMode.DOC_FORMAT) ? " ".repeat(Math.max(4, entry.getKey().length())) : entry.getValue();
+                    String replacement = (mode == RenderMode.DOC_FORMAT)
+                            ? " ".repeat(Math.max(4, entry.getKey().length()))
+                            : entry.getValue();
                     updated = updated.replace(entry.getKey(), replacement);
                     replaced = true;
                 }
@@ -449,16 +983,6 @@ public class LetterDocumentEngine {
         };
     }
 
-    private boolean hasTableBorders(XWPFTable table) {
-        try {
-            return table.getCTTbl() != null
-                    && table.getCTTbl().getTblPr() != null
-                    && table.getCTTbl().getTblPr().getTblBorders() != null;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
     private long extractCellWidthDxa(XWPFTableCell cell) {
         try {
             if (cell != null && cell.getCTTc() != null
@@ -477,7 +1001,7 @@ public class LetterDocumentEngine {
                     && row.getCtRow().getTrPr().sizeOfTrHeightArray() > 0) {
                 BigInteger val = (BigInteger) row.getCtRow().getTrPr().getTrHeightArray(0).getVal();
                 if (val != null) {
-                    return val.floatValue() / 20f;
+                    return val.floatValue() / TWIPS_PER_PT;
                 }
             }
         } catch (Exception ignored) {

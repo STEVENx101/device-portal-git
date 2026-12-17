@@ -5,6 +5,7 @@ import com.fintrex.deviceportal.config.DataTableResponse;
 import com.fintrex.deviceportal.dto.ContractDetails;
 import com.fintrex.deviceportal.dto.ContractSearchResult;
 import com.fintrex.deviceportal.service.ContractService;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -29,6 +30,15 @@ public class ContractController {
 
     private final ContractService contractService;
     private final HttpClient httpClient;
+
+    @Value("${api.datacultr.base-url:https://api.fintrex.lk/datacultr}")
+    private String datacultrBaseUrl;
+
+    @Value("${api.knox.base-url:https://api.fintrex.lk/knox-new}")
+    private String knoxBaseUrl;
+
+    @Value("${api.mobile-banking.base-url:https://ma.fintrex.lk/mobile-banking/api}")
+    private String mobileBankingBaseUrl;
 
     public ContractController(ContractService contractService) {
         this.contractService = contractService;
@@ -116,9 +126,12 @@ public class ContractController {
         if (imei == null || imei.trim().isEmpty() || "-".equals(imei.trim())) {
             return ResponseEntity.ok("[]");
         }
+        if (datacultrBaseUrl == null || datacultrBaseUrl.isBlank()) {
+            return ResponseEntity.ok("[]");
+        }
         try {
             HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create("https://api.fintrex.lk/datacultr/log/" + imei.trim()))
+                    .uri(URI.create(datacultrBaseUrl + "/log/" + imei.trim()))
                     .timeout(Duration.ofSeconds(60))
                     .GET()
                     .build();
@@ -138,9 +151,12 @@ public class ContractController {
         if (imei == null || imei.trim().isEmpty() || "-".equals(imei.trim())) {
             return ResponseEntity.ok("{\"data\":{\"deviceLogs\":[]}}");
         }
+        if (knoxBaseUrl == null || knoxBaseUrl.isBlank()) {
+            return ResponseEntity.ok("{\"data\":{\"deviceLogs\":[]}}");
+        }
         try {
             HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create("https://api.fintrex.lk/knox-new/device-log/" + imei.trim()))
+                    .uri(URI.create(knoxBaseUrl + "/device-log/" + imei.trim()))
                     .timeout(Duration.ofSeconds(60))
                     .GET()
                     .build();
@@ -168,9 +184,13 @@ public class ContractController {
                 return ResponseEntity.status(403).body("{\"status\": 403, \"message\": \"Access Denied: You do not have permission to control this device.\"}");
             }
 
+            if (datacultrBaseUrl == null || datacultrBaseUrl.isBlank()) {
+                return ResponseEntity.status(503).body("{\"status\": 503, \"message\": \"Device unlock API is disabled in this environment.\"}");
+            }
+
             String payload = "[{\"accountNo\":\"" + accountNo.trim() + "\"}]";
             HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create("https://api.fintrex.lk/datacultr/resend-unlock"))
+                    .uri(URI.create(datacultrBaseUrl + "/resend-unlock"))
                     .timeout(Duration.ofSeconds(60))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(payload))
@@ -203,9 +223,13 @@ public class ContractController {
                 return ResponseEntity.status(403).body("{\"status\": 403, \"message\": \"Access Denied: You do not have permission to control this device.\"}");
             }
 
+            if (datacultrBaseUrl == null || datacultrBaseUrl.isBlank()) {
+                return ResponseEntity.status(503).body("{\"status\": 503, \"message\": \"Device lock API is disabled in this environment.\"}");
+            }
+
             String payload = "[{\"accountNo\":\"" + accountNo.trim() + "\"}]";
             HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create("https://api.fintrex.lk/datacultr/resend-lock"))
+                    .uri(URI.create(datacultrBaseUrl + "/resend-lock"))
                     .timeout(Duration.ofSeconds(60))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(payload))
@@ -232,7 +256,7 @@ public class ContractController {
             return statementApiToken;
         }
 
-        String authUrl = "https://ma.fintrex.lk/mobile-banking/api/authenticate";
+        String authUrl = mobileBankingBaseUrl + "/authenticate";
         String authBody = "{\"username\": \"df\", \"password\": \"9wXE8nc9j1Uy\"}";
 
         HttpRequest authRequest = HttpRequest.newBuilder()
@@ -317,7 +341,7 @@ public class ContractController {
             tools.jackson.databind.node.ArrayNode allTransactions = mapper.createArrayNode();
 
             while (hasNext && page < 50) {
-                String statementUrl = "https://ma.fintrex.lk/mobile-banking/api/account/statement";
+                String statementUrl = mobileBankingBaseUrl + "/account/statement";
                 String statementBody = String.format(
                         "{\"type\": \"LOAN\", \"accountNo\": \"%s\", \"fromDate\": \"%s\", \"toDate\": \"%s\", \"page\": %d, \"size\": %d}",
                         accountNo, fromDate, toDate, page, size
@@ -409,7 +433,7 @@ public class ContractController {
                 return ResponseEntity.status(500).body("{\"status\": 500, \"message\": \"Token not found\"}");
             }
 
-            String balanceUrl = "https://ma.fintrex.lk/mobile-banking/api/account/available-balance";
+            String balanceUrl = mobileBankingBaseUrl + "/account/available-balance";
             String balanceBody = String.format(
                     "{\"accountNumber\": \"%s\", \"type\": \"SAVINGS\"}",
                     accNo.trim()

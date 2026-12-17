@@ -79,6 +79,8 @@
     User navbarUser = (User) session.getAttribute("currentUser");
     String navUserName = (navbarUser != null) ? navbarUser.getFullName() : "Guest User";
     String navUserRole = (navbarUser != null) ? navbarUser.getUserTypeName() : "Visitor";
+    boolean isUatEnv = Boolean.TRUE.equals(application.getAttribute("isUatEnv"));
+    String appAuthMode = application.getAttribute("authMode") != null ? String.valueOf(application.getAttribute("authMode")) : "sso";
 %>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Outfit:wght@300;400;500;600;700;800&display=swap');
@@ -580,6 +582,33 @@ html body .dataTables_wrapper .dataTables_filter input {
 
 .navbar-vertical-modern:hover .brand-logo-collapsed-circle {
     display: none !important;
+}
+
+.navbar-vertical-modern .brand-section {
+    position: relative;
+}
+
+.navbar-vertical-modern .uat-nav-badge {
+    position: absolute;
+    bottom: -15px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #f59e0b;
+    color: #111827;
+    font-size: 0.56rem;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    padding: 1px 5px;
+    border-radius: 5px;
+    line-height: 1.2;
+}
+
+.navbar-vertical-modern:hover .uat-nav-badge {
+    position: static;
+    transform: none;
+    font-size: 0.65rem;
+    padding: 3px 6px;
+    margin-left: 2px;
 }
 .navbar-vertical-modern:hover .brand-logo-expanded {
     display: block !important;
@@ -1228,7 +1257,7 @@ html.dark .dataTables_wrapper .dataTables_processing::after {
 }
 </style>
 
-<div class="navbar-vertical-modern">
+<div class="navbar-vertical-modern"<%= isUatEnv ? " style=\"border-top: 4px solid #f59e0b !important;\"" : "" %>>
     <div class="nav-wrapper-column">
         <a class="brand-section" href="<%= request.getContextPath() %>/dashboard">
             <div class="brand-logo-collapsed-circle">
@@ -1236,6 +1265,9 @@ html.dark .dataTables_wrapper .dataTables_processing::after {
             </div>
             <img class="brand-logo-expanded" src="<%= request.getContextPath() %>/assets/img/logo.png" alt="Fintrex Logo" />
             <span class="brand-logo-text">Insight</span>
+            <% if (isUatEnv) { %>
+                <span class="badge uat-nav-badge">UAT</span>
+            <% } %>
         </a>
         
         <div class="nav-links-section">
@@ -1505,6 +1537,7 @@ html.dark .dataTables_wrapper .dataTables_processing::after {
 <script>
     (function () {
         const LOGOUT_CTX = '<%= request.getContextPath() %>' || '';
+        const APP_AUTH_MODE = '<%= appAuthMode %>';
 
         function buildPathVariants(pathname) {
             const parts = pathname.split('/').filter(Boolean);
@@ -1564,6 +1597,11 @@ html.dark .dataTables_wrapper .dataTables_processing::after {
                     credentials: 'same-origin',
                     cache: 'no-store'
                 });
+
+                if (APP_AUTH_MODE === 'ad') {
+                    window.location.replace(LOGOUT_CTX + '/login');
+                    return;
+                }
 
                 // 4) Auth server cookie (SameSite=None;Secure) — clears session_token
                 await fetch('https://auth.fintrexfinance.com:2083/auth/app-logout', {

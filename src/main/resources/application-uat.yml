@@ -1,0 +1,45 @@
+spring:
+  datasource:
+    url: ${DATASOURCE_URL:jdbc:mysql://intdb.fintrex.test:3306/device_portal?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true}
+    username: ${DATASOURCE_USERNAME:root}
+    password: ${DATASOURCE_PASSWORD:Test@-123}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: true
+        dialect: org.hibernate.dialect.MySQLDialect
+  main:
+    allow-circular-references: false
+
+mobileapp:
+  datasource:
+    url: ${MOBILEAPP_DATASOURCE_URL:jdbc:mysql://10.16.2.178:3306/fintrex_live_app_backend?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Colombo}
+    username: ${MOBILEAPP_DATASOURCE_USERNAME:fintrex_read_only}
+    password: ${MOBILEAPP_DATASOURCE_PASSWORD:Fin])g/p{Ltr^g41MAex}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+letters:
+  templates-dir: ${catalina.base:.}/letters
+
+app:
+  env: UAT
+  auth:
+    mode: ad
+  ad:
+    url: ${AD_URL:ldap://ad1.fintrex.lk:389}
+    domain: ${AD_DOMAIN:fintrexfinance.com}
+    connect-timeout-ms: ${AD_CONNECT_TIMEOUT_MS:5000}
+    read-timeout-ms: ${AD_READ_TIMEOUT_MS:5000}
+
+# Safeguard: disable live PROD device lock/unlock APIs on UAT unless explicitly overridden
+api:
+  datacultr:
+    base-url: ${DATACULTR_API_URL:}
+  knox:
+    base-url: ${KNOX_API_URL:}
+  mobile-banking:
+    base-url: ${MOBILE_BANKING_API_URL:https://ma.fintrex.lk/mobile-banking/api}

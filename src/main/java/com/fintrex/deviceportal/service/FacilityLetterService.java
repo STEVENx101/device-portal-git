@@ -138,7 +138,7 @@ public class FacilityLetterService {
                     """);
 
             primaryJdbc.execute("""
-                    CREATE TABLE IF NOT EXISTS cbs.lending_insurance_details (
+                    CREATE TABLE IF NOT EXISTS cbs.leasing_insurance (
                         account_no VARCHAR(60) NOT NULL PRIMARY KEY,
                         insurance_company VARCHAR(200) DEFAULT NULL,
                         insurance_policy_no VARCHAR(100) DEFAULT NULL
@@ -146,7 +146,7 @@ public class FacilityLetterService {
                     """);
 
             primaryJdbc.execute("""
-                    CREATE TABLE IF NOT EXISTS cbs.lending_other_details (
+                    CREATE TABLE IF NOT EXISTS cbs.leasing_details (
                         account_no VARCHAR(60) NOT NULL PRIMARY KEY,
                         co_borrower_client_code VARCHAR(25) DEFAULT NULL,
                         registration_no VARCHAR(60) DEFAULT NULL,
@@ -156,12 +156,15 @@ public class FacilityLetterService {
                         asset_model VARCHAR(100) DEFAULT NULL,
                         make_model VARCHAR(200) DEFAULT NULL,
                         yom VARCHAR(20) DEFAULT NULL,
+                        vendor_name VARCHAR(200) DEFAULT NULL,
                         vendor_nic VARCHAR(40) DEFAULT NULL,
                         vendor_address TEXT DEFAULT NULL,
                         total_upfront_charges DECIMAL(18,2) DEFAULT NULL,
                         payment_schedule_text TEXT DEFAULT NULL
                     )
                     """);
+
+            ensureColumn("cbs", "leasing_details", "vendor_name", "VARCHAR(200) DEFAULT NULL");
 
             primaryJdbc.execute("""
                     CREATE TABLE IF NOT EXISTS device_portal.letter_print_log (
@@ -556,7 +559,6 @@ public class FacilityLetterService {
                     g3.full_name AS guarantor3_name,
                     g3.id_no AS guarantor3_nic,
                     g3.address AS guarantor3_address,
-                    v.name AS vendor_name,
                     ins.insurance_company,
                     ins.insurance_policy_no,
                     oth.registration_no,
@@ -566,6 +568,7 @@ public class FacilityLetterService {
                     oth.asset_model,
                     oth.make_model,
                     oth.yom,
+                    oth.vendor_name,
                     oth.vendor_nic,
                     oth.vendor_address,
                     oth.total_upfront_charges,
@@ -585,11 +588,9 @@ public class FacilityLetterService {
                     ON g2.client_code = l.guarantor2
                 LEFT JOIN cbs.client g3
                     ON g3.client_code = l.guarantor3
-                LEFT JOIN cbs.vendor v
-                    ON l.vendor = v.code
-                LEFT JOIN cbs.lending_insurance_details ins
+                LEFT JOIN cbs.leasing_insurance ins
                     ON ins.account_no = l.account_no
-                LEFT JOIN cbs.lending_other_details oth
+                LEFT JOIN cbs.leasing_details oth
                     ON oth.account_no = l.account_no
                 LEFT JOIN cbs.client co
                     ON co.client_code = oth.co_borrower_client_code
@@ -709,7 +710,7 @@ public class FacilityLetterService {
         p.put("vbhyu", nonBlankOrSpace(coAddrParts[1]));
         p.put("tyhjk", nonBlankOrSpace(coAddrParts[2]));
 
-        // Insurance (from cbs.lending_insurance_details)
+        // Insurance (from cbs.leasing_insurance)
         p.put("comn", nonBlankOrSpace(r.get("insurance_company")));
         p.put("polno", nonBlankOrSpace(r.get("insurance_policy_no")));
 
