@@ -727,11 +727,9 @@ public class LetterDocumentEngine {
 
     private Border[] extractTableDefaultBorders(XWPFTable table) {
         // [0]=top, [1]=right, [2]=bottom, [3]=left, [4]=insideH, [5]=insideV
+        // Keep TableGrid layout tables borderless in PDF unless explicit <w:tblBorders> are set
         Border[] b = new Border[6];
-        String styleId = table.getStyleID();
-        boolean isGridStyle = styleId != null && styleId.toLowerCase(Locale.ROOT).contains("grid");
-        Border defaultBorder = isGridStyle ? new SolidBorder(ColorConstants.BLACK, 0.5f) : Border.NO_BORDER;
-        Arrays.fill(b, defaultBorder);
+        Arrays.fill(b, Border.NO_BORDER);
         try {
             CTTblPr pr = table.getCTTbl().getTblPr();
             if (pr != null && pr.getTblBorders() != null) {
