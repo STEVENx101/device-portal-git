@@ -304,7 +304,7 @@
             function refreshActionButtons() {
                 const canRun = metaReady && !glSyncActive && !reportLoading;
                 $('#loadReportBtn').prop('disabled', !canRun);
-                $('#downloadExcelBtn').prop('disabled', !canRun || !hasLoadedReport);
+                $('#downloadExcelBtn').prop('disabled', !canRun);
                 $('#syncGlBtn').prop('disabled', !metaReady || glSyncActive || reportLoading);
             }
 
