@@ -174,17 +174,13 @@
                                     <input type="text" class="form-control form-control-sm" id="searchAccount" placeholder="Search account...">
                                 </div>
                                 <div class="col-md-4 d-flex flex-wrap justify-content-end gap-2">
-                                    <input type="file" id="openingFileInput" accept=".xlsx,.xls,.csv" class="d-none">
-                                    <button class="btn btn-outline-primary btn-sm text-nowrap" type="button" id="uploadOpeningBtn" title="Upload Opening Balance Excel (.xlsx / .csv)">
-                                        <span class="fas fa-file-upload me-1"></span> Upload Opening Excel
-                                    </button>
-                                    <button class="btn btn-outline-warning btn-sm text-nowrap" type="button" id="syncGlBtn" title="Single-pass sync from cbs.account_statement">
+                                    <button class="btn btn-outline-warning btn-sm text-nowrap" type="button" id="syncGlBtn" title="Single-pass sync from cbs.account_statement" disabled>
                                         <span class="fas fa-sync-alt me-1" id="syncGlIcon"></span> Sync GL Data
                                     </button>
-                                    <button class="btn btn-primary btn-sm text-nowrap" type="button" id="loadReportBtn">
+                                    <button class="btn btn-primary btn-sm text-nowrap" type="button" id="loadReportBtn" disabled>
                                         <span class="fas fa-search me-1"></span> Run Crosscheck
                                     </button>
-                                    <button class="btn btn-success btn-sm text-nowrap" type="button" id="downloadExcelBtn">
+                                    <button class="btn btn-success btn-sm text-nowrap" type="button" id="downloadExcelBtn" disabled>
                                         <span class="fas fa-file-excel me-1"></span> Excel
                                     </button>
                                 </div>
@@ -251,7 +247,13 @@
                                             <th class="text-end">Difference</th>
                                         </tr>
                                     </thead>
-                                    <tbody></tbody>
+                                    <tbody>
+                                        <tr>
+                                            <td colspan="11" class="text-center text-muted py-4">
+                                                Loading GL &amp; Portfolio metadata... Click <strong>Run Crosscheck</strong> once ready.
+                                            </td>
+                                        </tr>
+                                    </tbody>
                                     <tfoot>
                                         <tr>
                                             <th>TOTAL</th>
@@ -294,7 +296,17 @@
             const CTX = '${pageContext.request.contextPath}';
             let dtRecon = null;
             let syncPollTimer = null;
-            let uploadPollTimer = null;
+            let metaReady = false;
+            let glSyncActive = false;
+            let reportLoading = false;
+            let hasLoadedReport = false;
+
+            function refreshActionButtons() {
+                const canRun = metaReady && !glSyncActive && !reportLoading;
+                $('#loadReportBtn').prop('disabled', !canRun);
+                $('#downloadExcelBtn').prop('disabled', !canRun || !hasLoadedReport);
+                $('#syncGlBtn').prop('disabled', !metaReady || glSyncActive || reportLoading);
+            }
 
             async function parseJsonSafe(res) {
                 const text = await res.text();
@@ -328,15 +340,15 @@
                 if (!sync) return;
 
                 if (sync.running || sync.status === 'RUNNING') {
+                    glSyncActive = true;
                     badge.attr('class', 'status-pill bg-soft-warning text-warning')
                          .text('GL Sync: Running in background...');
-                    btn.prop('disabled', true);
                     icon.addClass('fa-spin');
                     if (!syncPollTimer) {
                         syncPollTimer = setInterval(pollSyncStatus, 3000);
                     }
                 } else {
-                    btn.prop('disabled', false);
+                    glSyncActive = false;
                     icon.removeClass('fa-spin');
                     if (syncPollTimer) {
                         clearInterval(syncPollTimer);
@@ -354,68 +366,27 @@
                              .text('GL Sync: Not synced yet');
                     }
                 }
+                refreshActionButtons();
             }
 
             function pollSyncStatus() {
                 fetch(CTX + '/api/gl-reconciliation/sync-status')
-                    .then(r => r.json())
+                    .then(parseJsonSafe)
                     .then(sync => {
                         const wasRunning = syncPollTimer !== null;
                         updateSyncBadge(sync);
                         if (wasRunning && !sync.running) {
                             if (sync.status === 'COMPLETED') {
-                                showAlert('success', sync.message || 'GL Sync completed.');
-                                loadReport();
+                                showAlert('success', (sync.message || 'GL Sync completed.') + ' Click Run Crosscheck to load updated results.');
                             }
                         }
                     })
                     .catch(() => {});
             }
 
-            function updateUploadBadge(upload, fallbackCount) {
-                const badge = $('#openingBadge');
-                const btn = $('#uploadOpeningBtn');
-                if (upload && (upload.running || upload.status === 'RUNNING')) {
-                    const loaded = Number(upload.rowsLoaded || 0).toLocaleString();
-                    badge.attr('class', 'status-pill bg-soft-warning text-warning')
-                         .text('Opening Import: ' + loaded + ' rows...');
-                    btn.prop('disabled', true);
-                    if (!uploadPollTimer) {
-                        uploadPollTimer = setInterval(pollUploadStatus, 2000);
-                    }
-                    return;
-                }
-                btn.prop('disabled', false);
-                if (uploadPollTimer) {
-                    clearInterval(uploadPollTimer);
-                    uploadPollTimer = null;
-                }
-                if (fallbackCount !== undefined) {
-                    const cnt = Number(fallbackCount || 0);
-                    badge.attr('class', cnt > 0 ? 'status-pill bg-soft-success text-success' : 'status-pill bg-soft-warning text-warning')
-                         .text(cnt > 0 ? ('Opening: ' + cnt.toLocaleString() + ' accounts') : 'Opening: Not uploaded');
-                }
-            }
-
-            function pollUploadStatus() {
-                fetch(CTX + '/api/gl-reconciliation/upload-status')
-                    .then(parseJsonSafe)
-                    .then(up => {
-                        const wasRunning = uploadPollTimer !== null;
-                        updateUploadBadge(up);
-                        if (wasRunning && !up.running) {
-                            if (up.status === 'COMPLETED') {
-                                showAlert('success', up.message || 'Opening Balance import completed.');
-                                loadMetadata(true);
-                            } else if (up.status === 'FAILED') {
-                                showAlert('danger', up.message || 'Opening Balance import failed.');
-                            }
-                        }
-                    })
-                    .catch(() => {});
-            }
-
-            function loadMetadata(thenLoadReport) {
+            function loadMetadata() {
+                metaReady = false;
+                refreshActionButtons();
                 fetch(CTX + '/api/gl-reconciliation/meta')
                     .then(parseJsonSafe)
                     .then(meta => {
@@ -428,21 +399,33 @@
                         if (meta.latestPortfolioDate) {
                             $('#portfolioDateBadge').text('Portfolio As-At: ' + meta.latestPortfolioDate);
                         }
-                        updateUploadBadge(meta.upload, meta.openingCount);
+                        const cnt = Number(meta.openingCount || 0);
+                        $('#openingBadge')
+                            .attr('class', cnt > 0 ? 'status-pill bg-soft-success text-success' : 'status-pill bg-soft-warning text-warning')
+                            .text(cnt > 0 ? ('Opening: ' + cnt.toLocaleString() + ' accounts') : 'Opening: Not loaded');
+
+                        metaReady = true;
                         updateSyncBadge(meta.sync);
-                        if (thenLoadReport) loadReport();
+                        if (!hasLoadedReport) {
+                            $('#tableGlRecon tbody').html(
+                                '<tr><td colspan="11" class="text-center text-muted py-4">Ready. Select dates and click <strong>Run Crosscheck</strong>.</td></tr>'
+                            );
+                        }
                     })
                     .catch(err => showAlert('danger', 'Unable to load reconciliation metadata: ' + err.message));
             }
 
             function loadReport() {
+                if (!metaReady || glSyncActive || reportLoading) return;
                 const payload = {
                     fromDate: $('#fromDate').val() || '2026-06-01',
                     toDate: $('#toDate').val() || '',
-                    filterMode: $('#filterMode').val() || 'ALL',
+                    filterMode: $('#filterMode').val() || 'MISMATCH',
                     search: $('#searchAccount').val() || ''
                 };
 
+                reportLoading = true;
+                refreshActionButtons();
                 $('#reconLoaderText').text('Loading Crosscheck Report...');
                 $('#reconLoader').css('display', 'flex');
 
@@ -533,47 +516,23 @@
                             ]
                         });
                     }
+                    hasLoadedReport = true;
                 })
                 .catch(err => showAlert('danger', err.message))
-                .finally(() => $('#reconLoader').hide());
+                .finally(() => {
+                    reportLoading = false;
+                    refreshActionButtons();
+                    $('#reconLoader').hide();
+                });
             }
 
             $(document).ready(function() {
                 $('#loadReportBtn').on('click', loadReport);
-                $('#filterMode').on('change', loadReport);
-                $('#searchAccount').on('keypress', function(e) {
-                    if (e.which === 13) loadReport();
+                $('#filterMode').on('change', function() {
+                    if (hasLoadedReport) loadReport();
                 });
-
-                // Upload Opening Balance Excel (streaming async import for 400k+ rows)
-                $('#uploadOpeningBtn').on('click', () => $('#openingFileInput').click());
-                $('#openingFileInput').on('change', function() {
-                    const file = this.files && this.files[0];
-                    if (!file) return;
-                    const fd = new FormData();
-                    fd.append('file', file);
-
-                    $('#reconLoaderText').text('Uploading file to server...');
-                    $('#reconLoader').css('display', 'flex');
-
-                    fetch(CTX + '/api/gl-reconciliation/upload-opening', {
-                        method: 'POST',
-                        body: fd
-                    })
-                    .then(async r => {
-                        const data = await parseJsonSafe(r);
-                        if (!r.ok || data.error) throw new Error(data.message || 'Upload failed');
-                        return data;
-                    })
-                    .then(res => {
-                        showAlert('info', res.message || 'Streaming import started in background...');
-                        updateUploadBadge({ running: true, status: 'RUNNING', rowsLoaded: 0 });
-                    })
-                    .catch(err => showAlert('danger', err.message))
-                    .finally(() => {
-                        $('#openingFileInput').val('');
-                        $('#reconLoader').hide();
-                    });
+                $('#searchAccount').on('keypress', function(e) {
+                    if (e.which === 13 && hasLoadedReport) loadReport();
                 });
 
                 // Trigger Single-Pass Async GL Sync
@@ -589,7 +548,7 @@
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ fromDate: fromDate, toDate: toDate })
                     })
-                    .then(r => r.json())
+                    .then(parseJsonSafe)
                     .then(res => {
                         showAlert('info', res.message || 'GL Sync started in background.');
                         updateSyncBadge({ running: true, status: 'RUNNING' });
@@ -602,12 +561,12 @@
                     const qs = new URLSearchParams();
                     if ($('#fromDate').val()) qs.append('fromDate', $('#fromDate').val());
                     if ($('#toDate').val()) qs.append('toDate', $('#toDate').val());
-                    qs.append('filterMode', $('#filterMode').val() || 'ALL');
+                    qs.append('filterMode', $('#filterMode').val() || 'MISMATCH');
                     if ($('#searchAccount').val()) qs.append('search', $('#searchAccount').val());
                     window.location.href = CTX + '/api/gl-reconciliation/download?' + qs.toString();
                 });
 
-                loadMetadata(true);
+                loadMetadata();
             });
         </script>
     </body>
