@@ -234,56 +234,6 @@
                 box-shadow: 0 8px 24px rgba(99, 102, 241, 0.12) !important;
                 border-color: rgba(99, 102, 241, 0.3) !important;
             }
-            .dashboard-content {
-                display: flex !important;
-                flex-direction: column !important;
-                gap: 6px;
-                padding-top: 6px !important;
-                padding-bottom: 6px !important;
-            }
-            .dashboard-content #row-1-kpi {
-                flex: 0 0 auto;
-            }
-            .dashboard-content #row-2-charts {
-                flex: 1 1 0;
-                min-height: 230px;
-            }
-            .dashboard-content #row-2-charts > div,
-            .dashboard-content #row-3-container > div {
-                display: flex;
-                flex-direction: column;
-            }
-            .dashboard-content #row-2-charts .card,
-            .dashboard-content #row-3-container .card {
-                flex: 1 1 auto;
-                display: flex;
-                flex-direction: column;
-            }
-            .dashboard-content #row-2-charts .card-body,
-            .dashboard-content #row-3-container .card-body {
-                flex: 1 1 auto;
-                display: flex;
-                flex-direction: column;
-                min-height: 0;
-            }
-            .dashboard-content #row-2-charts .dash-chart-box {
-                flex: 1 1 auto !important;
-                height: auto !important;
-                min-height: 190px;
-                position: relative;
-                width: 100%;
-            }
-            .dashboard-content #row-3-container {
-                flex: 1.35 1 0;
-                min-height: 300px;
-            }
-            .dashboard-content #row-3-container .dash-row3-box {
-                flex: 1 1 auto !important;
-                height: auto !important;
-                min-height: 240px;
-                position: relative;
-                width: 100%;
-            }
         </style>
     </head>
 
@@ -352,7 +302,7 @@
                             </div>
 
                             <!-- Row 1: KPI Cards (6 Cards) -->
-                            <div class="row g-2 mb-1" id="row-1-kpi">
+                            <div class="row g-1 mb-1">
                                 <!-- 1. Month Disbursement -->
                                 <div class="col-lg col-md-3 col-sm-6">
                                     <div class="card kpi-card shadow-sm h-100"
@@ -486,14 +436,14 @@
 
 
                             <!-- Row 2: Charts (Disbursements, DPD Status, and Daily Disbursements) -->
-                            <div class="row g-2 mb-1" id="row-2-charts">
+                            <div class="row g-1 mb-1">
                                 <!-- Left: Month-Wise Disbursements (1/3 width) -->
                                 <div class="col-lg-4 col-12">
                                     <div class="card shadow-sm h-100">
                                         <div class="card-body p-2">
                                             <div class="fs--2 fw-semi-bold text-muted mb-1"><i
                                                     class="fas fa-chart-line me-1"></i>Month-Wise Disbursements</div>
-                                            <div class="dash-chart-box">
+                                            <div style="height: 155px; position: relative; width: 100%;">
                                                 <canvas id="businessChart"></canvas>
                                             </div>
                                         </div>
@@ -506,7 +456,7 @@
                                         <div class="card-body p-2">
                                             <div class="fs--2 fw-semi-bold text-muted mb-1 text-truncate" id="dailyDisbursementsTitle"><i
                                                     class="fas fa-money-check-alt me-1"></i><span id="dailyDisbursementsTitleText">Daily Disbursements (Past 7 Days)</span></div>
-                                            <div class="dash-chart-box">
+                                            <div style="height: 155px; position: relative; width: 100%;">
                                                 <canvas id="vendorPaymentsChart"></canvas>
                                             </div>
                                         </div>
@@ -520,7 +470,7 @@
                                             <div class="fs--2 fw-semi-bold text-muted mb-1"><i
                                                     class="fas fa-chart-bar me-1"></i>DPD Status (Overdue Portfolio)
                                             </div>
-                                            <div class="dash-chart-box">
+                                            <div style="height: 155px; position: relative; width: 100%;">
                                                 <canvas id="dpdComparisonChart"></canvas>
                                             </div>
                                         </div>
@@ -532,14 +482,14 @@
 
                             <!-- Row 3: Risk & Performance Charts (All 5 cards side-by-side, vertical content orientation) -->
                             <!-- Row 3: Risk & Performance Charts (All 5 cards side-by-side in 1 row) -->
-                            <div class="row g-2 mb-0 d-flex" id="row-3-container" style="flex-wrap: nowrap !important;">
+                            <div class="row g-1 mb-1 d-flex" id="row-3-container" style="margin-top: 2px; flex-wrap: nowrap !important;">
                                 <!-- Card 1: Mobile Arrears: Lock vs Unlock -->
                                 <div id="mobile-lock-arrears-card" style="flex: 0 0 14%; max-width: 14%; min-width: 0;">
                                     <div class="card glass-card h-100">
                                         <div class="card-body p-2">
                                             <div class="fs--2 fw-semi-bold text-muted mb-2 text-truncate"><i
                                                     class="fas fa-lock me-1"></i>Mobile Arrears: Lock vs Unlock</div>
-                                            <div class="dash-row3-box">
+                                            <div style="height: 260px; position: relative; width: 100%;">
                                                 <canvas id="mobileLockArrearsChart"></canvas>
                                             </div>
                                         </div>
@@ -552,7 +502,8 @@
                                         <div class="card-body p-2">
                                             <div class="fs--2 fw-semi-bold text-muted mb-2 text-truncate"><i
                                                     class="fas fa-list me-1"></i>Transaction Channels</div>
-                                            <div class="dash-row3-box" style="overflow-y: auto;">
+                                            <div
+                                                style="height: 260px; position: relative; width: 100%; overflow-y: auto;">
                                                 <table class="table table-sm table-striped fs--2 mb-0"
                                                     id="transactionChannelTable" style="font-size: 0.7rem; table-layout: fixed; width: 100%;">
                                                     <colgroup>
@@ -705,9 +656,10 @@
                                                             class="fas fa-hand-holding-usd me-1"></i>Payments
                                                         Status-Wise</div>
                                                 </div>
-                                            <div class="dash-row3-box" style="overflow-y: auto;">
-                                                <table class="table table-sm table-striped fs--2 mb-0"
-                                                    id="paymentsStatusTable" style="font-size: 0.7rem; table-layout: fixed; width: 100%;">
+                                                <div
+                                                    style="height: 260px; position: relative; width: 100%; overflow-y: auto;">
+                                                    <table class="table table-sm table-striped fs--2 mb-0"
+                                                        id="paymentsStatusTable" style="font-size: 0.7rem; table-layout: fixed; width: 100%;">
                                                         <colgroup>
                                                             <col style="width: 34%;">
                                                             <col style="width: 22%;">
