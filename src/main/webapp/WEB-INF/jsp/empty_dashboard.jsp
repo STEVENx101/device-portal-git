@@ -568,8 +568,9 @@
                                                 <div class="fs--2 fw-semi-bold text-muted mb-2 d-flex justify-content-between align-items-center">
                                                     <span><i class="fas fa-hdd me-1"></i>Device Security Status</span>
                                                     <div class="mobile-sec-col">
-                                                        <span class="badge" style="background-color: #8a2be2; color: #ffffff; padding: 2px 4px; font-size: 0.55rem;">K</span>
-                                                        <span class="badge" style="background-color: #f59e0b; color: #ffffff; padding: 2px 4px; font-size: 0.55rem; margin-left: 2px;">D</span>
+                                                        <span class="badge" title="Knox" style="background-color: #8a2be2; color: #ffffff; padding: 2px 4px; font-size: 0.55rem;">K</span>
+                                                        <span class="badge" title="Datacultr" style="background-color: #f59e0b; color: #ffffff; padding: 2px 4px; font-size: 0.55rem; margin-left: 2px;">D</span>
+                                                        <span class="badge" title="Trustonic" style="background-color: #0ea5e9; color: #ffffff; padding: 2px 4px; font-size: 0.55rem; margin-left: 2px;">T</span>
                                                     </div>
                                                 </div>
                                                 <div class="row g-1 align-items-center">
@@ -578,44 +579,48 @@
                                                         <div class="mb-2 text-start">
                                                             <div class="d-flex justify-content-between text-muted mb-1" style="font-size: 0.58rem;">
                                                                 <span class="fw-bold text-truncate">Locked (<span id="lbl-locked-total" class="fw-semi-bold">0</span>)</span>
-                                                                <span><span class="fw-semi-bold" id="lbl-locked-knox" style="color: #8a2be2 !important;">0</span> : <span class="fw-semi-bold" id="lbl-locked-dc" style="color: #f59e0b !important;">0</span></span>
+                                                                <span><span class="fw-semi-bold" id="lbl-locked-knox" style="color: #8a2be2 !important;">0</span> : <span class="fw-semi-bold" id="lbl-locked-dc" style="color: #f59e0b !important;">0</span> : <span class="fw-semi-bold" id="lbl-locked-tr" style="color: #0ea5e9 !important;">0</span></span>
                                                             </div>
                                                             <div class="progress" style="height: 24px; font-size: 0.72rem; font-weight: bold;">
                                                                 <div id="bar-locked-knox" class="progress-bar" role="progressbar" style="width: 0%; background-color: #8a2be2 !important;"></div>
                                                                 <div id="bar-locked-dc" class="progress-bar" role="progressbar" style="width: 0%; background-color: #f59e0b !important;"></div>
+                                                                <div id="bar-locked-tr" class="progress-bar" role="progressbar" style="width: 0%; background-color: #0ea5e9 !important;"></div>
                                                             </div>
                                                         </div>
                                                         <!-- Unlocked -->
                                                         <div class="mb-2 text-start">
                                                             <div class="d-flex justify-content-between text-muted mb-1" style="font-size: 0.58rem;">
                                                                 <span class="fw-bold text-truncate">Unlocked (<span id="lbl-unlocked-total" class="fw-semi-bold">0</span>)</span>
-                                                                <span><span class="fw-semi-bold" id="lbl-unlocked-knox" style="color: #8a2be2 !important;">0</span> : <span class="fw-semi-bold" id="lbl-unlocked-dc" style="color: #f59e0b !important;">0</span></span>
+                                                                <span><span class="fw-semi-bold" id="lbl-unlocked-knox" style="color: #8a2be2 !important;">0</span> : <span class="fw-semi-bold" id="lbl-unlocked-dc" style="color: #f59e0b !important;">0</span> : <span class="fw-semi-bold" id="lbl-unlocked-tr" style="color: #0ea5e9 !important;">0</span></span>
                                                             </div>
                                                             <div class="progress" style="height: 24px; font-size: 0.72rem; font-weight: bold;">
                                                                 <div id="bar-unlocked-knox" class="progress-bar" role="progressbar" style="width: 0%; background-color: #8a2be2 !important;"></div>
                                                                 <div id="bar-unlocked-dc" class="progress-bar" role="progressbar" style="width: 0%; background-color: #f59e0b !important;"></div>
+                                                                <div id="bar-unlocked-tr" class="progress-bar" role="progressbar" style="width: 0%; background-color: #0ea5e9 !important;"></div>
                                                             </div>
                                                         </div>
                                                         <!-- Performing -->
                                                         <div class="mb-2 text-start">
                                                             <div class="d-flex justify-content-between text-muted mb-1" style="font-size: 0.58rem;">
                                                                 <span class="fw-bold text-truncate">Performing (<span id="lbl-perf-total" class="fw-semi-bold">0</span>)</span>
-                                                                <span><span class="fw-semi-bold" id="lbl-perf-knox" style="color: #8a2be2 !important;">0</span> : <span class="fw-semi-bold" id="lbl-perf-dc" style="color: #f59e0b !important;">0</span></span>
+                                                                <span><span class="fw-semi-bold" id="lbl-perf-knox" style="color: #8a2be2 !important;">0</span> : <span class="fw-semi-bold" id="lbl-perf-dc" style="color: #f59e0b !important;">0</span> : <span class="fw-semi-bold" id="lbl-perf-tr" style="color: #0ea5e9 !important;">0</span></span>
                                                             </div>
                                                             <div class="progress" style="height: 24px; font-size: 0.72rem; font-weight: bold;">
                                                                 <div id="bar-perf-knox" class="progress-bar" role="progressbar" style="width: 0%; background-color: #8a2be2 !important;"></div>
                                                                 <div id="bar-perf-dc" class="progress-bar" role="progressbar" style="width: 0%; background-color: #f59e0b !important;"></div>
+                                                                <div id="bar-perf-tr" class="progress-bar" role="progressbar" style="width: 0%; background-color: #0ea5e9 !important;"></div>
                                                             </div>
                                                         </div>
                                                         <!-- Non-Performing -->
                                                         <div class="mb-2 text-start">
                                                             <div class="d-flex justify-content-between text-muted mb-1" style="font-size: 0.58rem;">
                                                                 <span class="fw-bold text-truncate">Non-Performing (<span id="lbl-np-total" class="fw-semi-bold">0</span>)</span>
-                                                                <span><span class="fw-semi-bold" id="lbl-np-knox" style="color: #8a2be2 !important;">0</span> : <span class="fw-semi-bold" id="lbl-np-dc" style="color: #f59e0b !important;">0</span></span>
+                                                                <span><span class="fw-semi-bold" id="lbl-np-knox" style="color: #8a2be2 !important;">0</span> : <span class="fw-semi-bold" id="lbl-np-dc" style="color: #f59e0b !important;">0</span> : <span class="fw-semi-bold" id="lbl-np-tr" style="color: #0ea5e9 !important;">0</span></span>
                                                             </div>
                                                             <div class="progress" style="height: 24px; font-size: 0.72rem; font-weight: bold;">
                                                                 <div id="bar-np-knox" class="progress-bar" role="progressbar" style="width: 0%; background-color: #8a2be2 !important;"></div>
                                                                 <div id="bar-np-dc" class="progress-bar" role="progressbar" style="width: 0%; background-color: #f59e0b !important;"></div>
+                                                                <div id="bar-np-tr" class="progress-bar" role="progressbar" style="width: 0%; background-color: #0ea5e9 !important;"></div>
                                                             </div>
                                                         </div>
                                                     </div>
@@ -1183,41 +1188,53 @@
                                         document.querySelectorAll('.mobile-sec-col').forEach(el => el.style.display = '');
                                         document.querySelectorAll('.laptop-sec-col').forEach(el => el.style.display = 'none');
 
-                                        // Populate HTML Progress Bars for Mobiles
-                                        const barData = data.mobileSecurityBarData || { knox: [0,0,0,0], datacultr: [0,0,0,0] };
-                                        
+                                        // Populate HTML Progress Bars for Mobiles (Knox, Datacultr, Trustonic)
+                                        const barData = data.mobileSecurityBarData || { knox: [0,0,0,0], datacultr: [0,0,0,0], trustonic: [0,0,0,0] };
+                                        const trArr = barData.trustonic || [0,0,0,0];
+
                                         const keys = ['locked', 'unlocked', 'perf', 'np'];
                                         keys.forEach((key, idx) => {
                                             const knoxVal = barData.knox[idx] || 0;
                                             const dcVal = barData.datacultr[idx] || 0;
-                                            const total = knoxVal + dcVal;
-                                            
+                                            const trVal = trArr[idx] || 0;
+                                            const total = knoxVal + dcVal + trVal;
+
                                             document.getElementById('lbl-' + key + '-knox').innerText = formatNum(knoxVal);
                                             document.getElementById('lbl-' + key + '-dc').innerText = formatNum(dcVal);
+                                            const trLbl = document.getElementById('lbl-' + key + '-tr');
+                                            if (trLbl) trLbl.innerText = formatNum(trVal);
                                             const totalEl = document.getElementById('lbl-' + key + '-total');
                                             if (totalEl) totalEl.innerText = formatNum(total);
-                                            
+
                                             let knoxPct = 0;
                                             let dcPct = 0;
+                                            let trPct = 0;
                                             if (total > 0) {
                                                 knoxPct = Math.round((knoxVal / total) * 100);
                                                 dcPct = Math.round((dcVal / total) * 100);
+                                                trPct = Math.round((trVal / total) * 100);
                                             }
-                                            
+
                                             const kBar = document.getElementById('bar-' + key + '-knox');
                                             const dBar = document.getElementById('bar-' + key + '-dc');
-                                            
+                                            const tBar = document.getElementById('bar-' + key + '-tr');
+
                                             kBar.style.width = knoxPct + '%';
                                             kBar.innerText = knoxPct > 0 ? knoxPct + '%' : '';
-                                            
+
                                             dBar.style.width = dcPct + '%';
                                             dBar.innerText = dcPct > 0 ? dcPct + '%' : '';
+
+                                            if (tBar) {
+                                                tBar.style.width = trPct + '%';
+                                                tBar.innerText = trPct > 0 ? trPct + '%' : '';
+                                            }
                                         });
 
-                                        const lockedTot = (barData.knox[0] || 0) + (barData.datacultr[0] || 0);
-                                        const unlockedTot = (barData.knox[1] || 0) + (barData.datacultr[1] || 0);
-                                        const perfTot = (barData.knox[2] || 0) + (barData.datacultr[2] || 0);
-                                        const npTot = (barData.knox[3] || 0) + (barData.datacultr[3] || 0);
+                                        const lockedTot = (barData.knox[0] || 0) + (barData.datacultr[0] || 0) + (trArr[0] || 0);
+                                        const unlockedTot = (barData.knox[1] || 0) + (barData.datacultr[1] || 0) + (trArr[1] || 0);
+                                        const perfTot = (barData.knox[2] || 0) + (barData.datacultr[2] || 0) + (trArr[2] || 0);
+                                        const npTot = (barData.knox[3] || 0) + (barData.datacultr[3] || 0) + (trArr[3] || 0);
 
                                         const perfSum = perfTot + npTot;
                                         const lockSum = lockedTot + unlockedTot;

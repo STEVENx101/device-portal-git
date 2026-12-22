@@ -141,6 +141,9 @@ public class DashboardRepository {
                         CASE
                             WHEN pr.product_code IN ('LF','laptop') THEN 'ABSOLUTE'
                             WHEN pr.product_code='MF'
+                                  AND LOWER(TRIM(COALESCE(ml.platform, ''))) = 'trustonic'
+                                  THEN 'TRUSTONIC'
+                            WHEN pr.product_code='MF'
                                   AND ml.knox_compatibility='yes'
                                   THEN 'KNOX'
                             WHEN pr.product_code='MF'
@@ -316,6 +319,7 @@ public class DashboardRepository {
             categoryExpr = """
                         CASE
                             WHEN pr.product_code IN ('LF', 'laptop') THEN 'ABSOLUTE'
+                            WHEN pr.product_code = 'MF' AND LOWER(TRIM(COALESCE(lm1.platform, lm2.platform, ''))) = 'trustonic' THEN 'TRUSTONIC'
                             WHEN pr.product_code = 'MF' AND COALESCE(lm1.knox_compatibility, lm2.knox_compatibility) = 'yes' THEN 'KNOX'
                             WHEN pr.product_code = 'MF' AND (COALESCE(lm1.knox_compatibility, lm2.knox_compatibility) = 'no' OR COALESCE(lm1.knox_compatibility, lm2.knox_compatibility) IS NULL) THEN 'DATACULTR'
                             ELSE 'OTHER'
@@ -489,7 +493,11 @@ public class DashboardRepository {
                     SELECT
                         CASE WHEN ml.locked = 1 THEN 'Locked' ELSE 'Unlocked' END AS lock_status,
                         COALESCE(p.performing_status, 'Performing') AS performing_status,
-                        CASE WHEN ml.knox_compatibility = 'yes' THEN 'Knox' ELSE 'Datacultr' END AS provider,
+                        CASE
+                            WHEN LOWER(TRIM(COALESCE(ml.platform, ''))) = 'trustonic' THEN 'Trustonic'
+                            WHEN ml.knox_compatibility = 'yes' THEN 'Knox'
+                            ELSE 'Datacultr'
+                        END AS provider,
                         COUNT(*) AS cnt
                     FROM loan.mobileloan ml
                     INNER JOIN cbs.loan l ON l.key_account = ml.finance_no
@@ -559,6 +567,10 @@ public class DashboardRepository {
         int performingDatacultr = 0;
         int nonPerformingKnox = 0;
         int nonPerformingDatacultr = 0;
+        int lockedTrustonic = 0;
+        int unlockedTrustonic = 0;
+        int performingTrustonic = 0;
+        int nonPerformingTrustonic = 0;
 
         List<Map<String, Object>> mobilePerforming = new ArrayList<>();
         List<Map<String, Object>> mobileLock = new ArrayList<>();
@@ -571,7 +583,18 @@ public class DashboardRepository {
                 String provider = (String) row.get("provider");
                 int count = ((Number) row.get("cnt")).intValue();
 
-                if ("Knox".equals(provider)) {
+                if ("Trustonic".equals(provider)) {
+                    if ("Locked".equals(lockStatus)) {
+                        lockedTrustonic += count;
+                    } else {
+                        unlockedTrustonic += count;
+                    }
+                    if ("Non-Performing".equalsIgnoreCase(performingStatus)) {
+                        nonPerformingTrustonic += count;
+                    } else {
+                        performingTrustonic += count;
+                    }
+                } else if ("Knox".equals(provider)) {
                     if ("Locked".equals(lockStatus)) {
                         lockedKnox += count;
                     } else {
@@ -599,23 +622,23 @@ public class DashboardRepository {
             // Populate fallback/compatibility lists for mobilePerforming
             Map<String, Object> perfMap = new HashMap<>();
             perfMap.put("state_name", "Performing");
-            perfMap.put("count_val", performingKnox + performingDatacultr);
+            perfMap.put("count_val", performingKnox + performingDatacultr + performingTrustonic);
             mobilePerforming.add(perfMap);
 
             Map<String, Object> nonPerfMap = new HashMap<>();
             nonPerfMap.put("state_name", "Non-Performing");
-            nonPerfMap.put("count_val", nonPerformingKnox + nonPerformingDatacultr);
+            nonPerfMap.put("count_val", nonPerformingKnox + nonPerformingDatacultr + nonPerformingTrustonic);
             mobilePerforming.add(nonPerfMap);
 
             // Populate fallback/compatibility lists for mobileLock
             Map<String, Object> lockedMap = new HashMap<>();
             lockedMap.put("state_name", "Locked");
-            lockedMap.put("count_val", lockedKnox + lockedDatacultr);
+            lockedMap.put("count_val", lockedKnox + lockedDatacultr + lockedTrustonic);
             mobileLock.add(lockedMap);
 
             Map<String, Object> unlockedMap = new HashMap<>();
             unlockedMap.put("state_name", "Unlocked");
-            unlockedMap.put("count_val", unlockedKnox + unlockedDatacultr);
+            unlockedMap.put("count_val", unlockedKnox + unlockedDatacultr + unlockedTrustonic);
             mobileLock.add(unlockedMap);
         }
 
@@ -633,7 +656,13 @@ public class DashboardRepository {
 
         Map<String, Object> mobileSecurityBarData = new HashMap<>();
         mobileSecurityBarData.put("knox", knoxList);
+        List<Integer> trustonicList = new ArrayList<>();
+        trustonicList.add(lockedTrustonic);
+        trustonicList.add(unlockedTrustonic);
+        trustonicList.add(performingTrustonic);
+        trustonicList.add(nonPerformingTrustonic);
         mobileSecurityBarData.put("datacultr", datacultrList);
+        mobileSecurityBarData.put("trustonic", trustonicList);
 
         result.put("mobilePerforming", mobilePerforming);
         result.put("mobileLock", mobileLock);

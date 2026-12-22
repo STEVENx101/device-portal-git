@@ -2134,6 +2134,7 @@ public class CbsReportService {
             categoryExpr = """
                         CASE
                             WHEN pr.product_code IN ('LF', 'laptop') THEN 'ABSOLUTE'
+                            WHEN pr.product_code = 'MF' AND LOWER(TRIM(COALESCE(lm1.platform, lm2.platform, ''))) = 'trustonic' THEN 'TRUSTONIC'
                             WHEN pr.product_code = 'MF' AND COALESCE(lm1.knox_compatibility, lm2.knox_compatibility) = 'yes' THEN 'KNOX'
                             WHEN pr.product_code = 'MF' AND (COALESCE(lm1.knox_compatibility, lm2.knox_compatibility) = 'no' OR COALESCE(lm1.knox_compatibility, lm2.knox_compatibility) IS NULL) THEN 'DATACULTR'
                             ELSE 'OTHER'
