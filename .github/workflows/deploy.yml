@@ -79,6 +79,53 @@ jobs:
             -storepass changeit \
             -alias "$CERT_ALIAS"
 
+      # --------------------------------------------------
+      # ENSURE LIBREOFFICE + CALIBRI-COMPATIBLE FONTS
+      # --------------------------------------------------
+      - name: Ensure LibreOffice and Fonts Installed
+        run: |
+          if ! command -v soffice >/dev/null 2>&1; then
+            echo "Installing LibreOffice Writer (headless) for exact DOCX-to-PDF rendering..."
+            if command -v apt-get >/dev/null 2>&1; then
+              sudo apt-get update -y
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                libreoffice-writer fonts-crosextra-carlito fonts-crosextra-caladea fonts-liberation fontconfig || true
+            elif command -v dnf >/dev/null 2>&1; then
+              sudo dnf install -y libreoffice-writer libreoffice-headless \
+                google-crosextra-carlito-fonts google-crosextra-caladea-fonts liberation-fonts fontconfig || true
+            elif command -v yum >/dev/null 2>&1; then
+              sudo yum install -y libreoffice-writer libreoffice-headless \
+                google-crosextra-carlito-fonts google-crosextra-caladea-fonts liberation-fonts fontconfig || true
+            fi
+          else
+            echo "LibreOffice already installed: $(soffice --version)"
+          fi
+
+          # Map Microsoft Calibri / Calibri Light -> Carlito (metric-identical) and Cambria -> Caladea
+          if [ -d /etc/fonts/conf.d ]; then
+            sudo tee /etc/fonts/conf.d/99-calibri-carlito.conf >/dev/null <<'EOF'
+          <?xml version="1.0"?>
+          <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+          <fontconfig>
+            <alias binding="same">
+              <family>Calibri</family>
+              <accept><family>Carlito</family></accept>
+            </alias>
+            <alias binding="same">
+              <family>Calibri Light</family>
+              <accept><family>Carlito</family></accept>
+            </alias>
+            <alias binding="same">
+              <family>Cambria</family>
+              <accept><family>Caladea</family></accept>
+            </alias>
+          </fontconfig>
+          EOF
+            sudo fc-cache -f || true
+          fi
+
+          soffice --version || echo "WARNING: soffice not available; app will use iText fallback"
+
       - name: Build WAR Package
         run: |
           chmod +x mvnw

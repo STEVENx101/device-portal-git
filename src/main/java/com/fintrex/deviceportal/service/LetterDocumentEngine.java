@@ -117,6 +117,8 @@ public class LetterDocumentEngine {
 
     /**
      * Attempts native DOCX->PDF conversion via LibreOffice if installed on the server.
+     * Uses an isolated per-invocation UserInstallation profile and HOME directory so
+     * concurrent Tomcat requests never collide and systemd service users work cleanly.
      * Returns null silently if LibreOffice is not installed, falling back to pure-Java iText 7.
      */
     private byte[] tryConvertViaLibreOffice(Path templatePath, Map<String, String> placeholders, RenderMode mode) {
@@ -126,30 +128,37 @@ public class LetterDocumentEngine {
         }
         Path tempDir = null;
         try {
-            byte[] filledDocx = generateDocx(templatePath, placeholders, mode);
+            byte[] filledDocx = generateDocx(templatePath, placeholders, mode, true);
             tempDir = Files.createTempDirectory("letter_lo_");
+            Path profileDir = Files.createDirectories(tempDir.resolve("lo_profile"));
             Path inDocx = tempDir.resolve("letter.docx");
             Files.write(inDocx, filledDocx);
 
             ProcessBuilder pb = new ProcessBuilder(
-                    soffice, "--headless", "--norestore", "--nofirststartwizard",
+                    soffice,
+                    "-env:UserInstallation=" + profileDir.toUri(),
+                    "--headless", "--nologo", "--nodefault", "--norestore", "--nofirststartwizard",
                     "--convert-to", "pdf",
                     "--outdir", tempDir.toAbsolutePath().toString(),
                     inDocx.toAbsolutePath().toString()
             );
+            pb.environment().put("HOME", tempDir.toAbsolutePath().toString());
             pb.redirectErrorStream(true);
             Process proc = pb.start();
-            boolean finished = proc.waitFor(30, TimeUnit.SECONDS);
+            String output = new String(proc.getInputStream().readAllBytes());
+            boolean finished = proc.waitFor(45, TimeUnit.SECONDS);
             if (!finished) {
                 proc.destroyForcibly();
+                log.warn("LibreOffice PDF conversion timed out for {}", templatePath.getFileName());
                 return null;
             }
             Path outPdf = tempDir.resolve("letter.pdf");
             if (proc.exitValue() == 0 && Files.exists(outPdf)) {
                 return Files.readAllBytes(outPdf);
             }
+            log.warn("LibreOffice PDF conversion exited with code {} for {}: {}", proc.exitValue(), templatePath.getFileName(), output.trim());
         } catch (Exception e) {
-            log.debug("LibreOffice conversion unavailable, using iText fallback: {}", e.getMessage());
+            log.warn("LibreOffice conversion failed, using iText fallback: {}", e.getMessage());
         } finally {
             if (tempDir != null) {
                 try (var walk = Files.walk(tempDir)) {
@@ -167,7 +176,9 @@ public class LetterDocumentEngine {
                 "C:\\Program Files\\LibreOffice\\program\\soffice.exe",
                 "C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe",
                 "/usr/bin/soffice",
-                "/usr/bin/libreoffice"
+                "/usr/bin/libreoffice",
+                "/usr/local/bin/soffice",
+                "/snap/bin/libreoffice"
         };
         for (String c : candidates) {
             if (Files.isExecutable(Path.of(c))) {
@@ -178,6 +189,10 @@ public class LetterDocumentEngine {
     }
 
     public byte[] generateDocx(Path templatePath, Map<String, String> placeholders, RenderMode mode) {
+        return generateDocx(templatePath, placeholders, mode, false);
+    }
+
+    private byte[] generateDocx(Path templatePath, Map<String, String> placeholders, RenderMode mode, boolean hideDefaultGridBorders) {
         List<Map.Entry<String, String>> sortedPlaceholders = sortByKeyLengthDesc(placeholders);
 
         try (InputStream fis = Files.newInputStream(templatePath);
@@ -188,6 +203,11 @@ public class LetterDocumentEngine {
                 replacePlaceholdersInParagraphRuns(p, sortedPlaceholders, mode);
             }
             for (XWPFTable table : document.getTables()) {
+                if (mode == RenderMode.PRE_PRINTED) {
+                    applyNoBordersToDocxTable(table, true);
+                } else if (hideDefaultGridBorders && hasNoExplicitTableBorders(table)) {
+                    applyNoBordersToDocxTable(table, false);
+                }
                 for (XWPFTableRow row : table.getRows()) {
                     for (XWPFTableCell cell : row.getTableCells()) {
                         for (XWPFParagraph p : cell.getParagraphs()) {
@@ -201,6 +221,55 @@ public class LetterDocumentEngine {
         } catch (IOException e) {
             throw new RuntimeException("Failed to generate DOCX from template " + templatePath.getFileName() + ": " + e.getMessage(), e);
         }
+    }
+
+    private boolean hasNoExplicitTableBorders(XWPFTable table) {
+        try {
+            CTTblPr pr = table.getCTTbl().getTblPr();
+            return pr == null || pr.getTblBorders() == null;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void applyNoBordersToDocxTable(XWPFTable table, boolean clearCellBorders) {
+        try {
+            CTTblPr pr = table.getCTTbl().getTblPr();
+            if (pr == null) pr = table.getCTTbl().addNewTblPr();
+            CTTblBorders borders = pr.isSetTblBorders() ? pr.getTblBorders() : pr.addNewTblBorders();
+            setBorderNone(borders.isSetTop() ? borders.getTop() : borders.addNewTop());
+            setBorderNone(borders.isSetBottom() ? borders.getBottom() : borders.addNewBottom());
+            setBorderNone(borders.isSetLeft() ? borders.getLeft() : borders.addNewLeft());
+            setBorderNone(borders.isSetRight() ? borders.getRight() : borders.addNewRight());
+            setBorderNone(borders.isSetInsideH() ? borders.getInsideH() : borders.addNewInsideH());
+            setBorderNone(borders.isSetInsideV() ? borders.getInsideV() : borders.addNewInsideV());
+
+            if (clearCellBorders) {
+                for (XWPFTableRow row : table.getRows()) {
+                    for (XWPFTableCell cell : row.getTableCells()) {
+                        CTTcPr tcPr = cell.getCTTc().getTcPr();
+                        if (tcPr != null) {
+                            if (tcPr.isSetTcBorders()) {
+                                CTTcBorders cb = tcPr.getTcBorders();
+                                setBorderNone(cb.isSetTop() ? cb.getTop() : cb.addNewTop());
+                                setBorderNone(cb.isSetBottom() ? cb.getBottom() : cb.addNewBottom());
+                                setBorderNone(cb.isSetLeft() ? cb.getLeft() : cb.addNewLeft());
+                                setBorderNone(cb.isSetRight() ? cb.getRight() : cb.addNewRight());
+                            }
+                            if (tcPr.isSetShd()) {
+                                tcPr.unsetShd();
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void setBorderNone(CTBorder border) {
+        border.setVal(STBorder.NONE);
+        border.setSz(BigInteger.ZERO);
     }
 
     private void processParagraph(
