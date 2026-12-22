@@ -560,67 +560,63 @@
                                     </div>
                                 </div>
 
-                                <!-- Card 4: Device Security Status (Stacked vertically inside) -->
+                                <!-- Card 4: Device Security Status (Interactive Provider Tabs + 2 Paired Ratio Bars) -->
                                 <div id="device-security-status-card" style="flex: 0 0 20%; max-width: 20%; min-width: 0;">
                                     <div class="card glass-card h-100">
                                         <div class="card-body p-2 d-flex flex-column justify-content-between">
                                             <div>
                                                 <div class="fs--2 fw-semi-bold text-muted mb-2 d-flex justify-content-between align-items-center">
                                                     <span><i class="fas fa-hdd me-1"></i>Device Security Status</span>
-                                                    <div class="mobile-sec-col">
-                                                        <span class="badge" title="Knox" style="background-color: #8a2be2; color: #ffffff; padding: 2px 4px; font-size: 0.55rem;">K</span>
-                                                        <span class="badge" title="Datacultr" style="background-color: #f59e0b; color: #ffffff; padding: 2px 4px; font-size: 0.55rem; margin-left: 2px;">D</span>
-                                                        <span class="badge" title="Trustonic" style="background-color: #0ea5e9; color: #ffffff; padding: 2px 4px; font-size: 0.55rem; margin-left: 2px;">T</span>
-                                                    </div>
+                                                    <span class="mobile-sec-col badge bg-soft-primary text-primary" id="sec-active-total" style="font-size: 0.58rem;">0</span>
                                                 </div>
+
+                                                <!-- Interactive Provider Filter Tabs (Mobile) -->
+                                                <div class="mobile-sec-col d-flex gap-1 mb-2" id="secProviderTabs" style="background: #f1f5f9; padding: 3px; border-radius: 8px;">
+                                                    <button type="button" class="btn btn-sm flex-fill py-0 px-1 sec-tab-btn active" data-provider="all" style="font-size: 0.6rem; font-weight: 700; border-radius: 6px; border: none; background: #6366f1; color: #fff;">All</button>
+                                                    <button type="button" class="btn btn-sm flex-fill py-0 px-1 sec-tab-btn" data-provider="knox" title="Knox" style="font-size: 0.6rem; font-weight: 700; border-radius: 6px; border: none; background: transparent; color: #6b21a8;">Knox</button>
+                                                    <button type="button" class="btn btn-sm flex-fill py-0 px-1 sec-tab-btn" data-provider="datacultr" title="Datacultr" style="font-size: 0.6rem; font-weight: 700; border-radius: 6px; border: none; background: transparent; color: #b45309;">DataC</button>
+                                                    <button type="button" class="btn btn-sm flex-fill py-0 px-1 sec-tab-btn" data-provider="trustonic" title="Trustonic" style="font-size: 0.6rem; font-weight: 700; border-radius: 6px; border: none; background: transparent; color: #0369a1;">Trust</button>
+                                                </div>
+
                                                 <div class="row g-1 align-items-center">
-                                                    <div class="col-12 mobile-sec-col p-2" style="height: 220px;">
-                                                        <!-- Locked -->
-                                                        <div class="mb-2 text-start">
-                                                            <div class="d-flex justify-content-between text-muted mb-1" style="font-size: 0.58rem;">
-                                                                <span class="fw-bold text-truncate">Locked (<span id="lbl-locked-total" class="fw-semi-bold">0</span>)</span>
-                                                                <span><span class="fw-semi-bold" id="lbl-locked-knox" style="color: #8a2be2 !important;">0</span> : <span class="fw-semi-bold" id="lbl-locked-dc" style="color: #f59e0b !important;">0</span> : <span class="fw-semi-bold" id="lbl-locked-tr" style="color: #0ea5e9 !important;">0</span></span>
+                                                    <div class="col-12 mobile-sec-col px-1 py-1" style="min-height: 185px;">
+                                                        <!-- Bar 1: Lock Status (Locked vs Unlocked) -->
+                                                        <div class="mb-3 text-start">
+                                                            <div class="d-flex justify-content-between align-items-center mb-1" style="font-size: 0.62rem;">
+                                                                <span class="fw-bold" style="color: #dc2626;"><i class="fas fa-lock me-1"></i>Locked: <span id="lbl-sec-locked">0</span></span>
+                                                                <span class="fw-bold" style="color: #059669;"><i class="fas fa-unlock me-1"></i>Unlocked: <span id="lbl-sec-unlocked">0</span></span>
                                                             </div>
-                                                            <div class="progress" style="height: 24px; font-size: 0.72rem; font-weight: bold;">
-                                                                <div id="bar-locked-knox" class="progress-bar" role="progressbar" style="width: 0%; background-color: #8a2be2 !important;"></div>
-                                                                <div id="bar-locked-dc" class="progress-bar" role="progressbar" style="width: 0%; background-color: #f59e0b !important;"></div>
-                                                                <div id="bar-locked-tr" class="progress-bar" role="progressbar" style="width: 0%; background-color: #0ea5e9 !important;"></div>
-                                                            </div>
-                                                        </div>
-                                                        <!-- Unlocked -->
-                                                        <div class="mb-2 text-start">
-                                                            <div class="d-flex justify-content-between text-muted mb-1" style="font-size: 0.58rem;">
-                                                                <span class="fw-bold text-truncate">Unlocked (<span id="lbl-unlocked-total" class="fw-semi-bold">0</span>)</span>
-                                                                <span><span class="fw-semi-bold" id="lbl-unlocked-knox" style="color: #8a2be2 !important;">0</span> : <span class="fw-semi-bold" id="lbl-unlocked-dc" style="color: #f59e0b !important;">0</span> : <span class="fw-semi-bold" id="lbl-unlocked-tr" style="color: #0ea5e9 !important;">0</span></span>
-                                                            </div>
-                                                            <div class="progress" style="height: 24px; font-size: 0.72rem; font-weight: bold;">
-                                                                <div id="bar-unlocked-knox" class="progress-bar" role="progressbar" style="width: 0%; background-color: #8a2be2 !important;"></div>
-                                                                <div id="bar-unlocked-dc" class="progress-bar" role="progressbar" style="width: 0%; background-color: #f59e0b !important;"></div>
-                                                                <div id="bar-unlocked-tr" class="progress-bar" role="progressbar" style="width: 0%; background-color: #0ea5e9 !important;"></div>
+                                                            <div class="progress" style="height: 22px; border-radius: 6px; font-size: 0.68rem; font-weight: 700; background: #e2e8f0;">
+                                                                <div id="bar-sec-locked" class="progress-bar" role="progressbar" style="width: 0%; background-color: #ef4444 !important;"></div>
+                                                                <div id="bar-sec-unlocked" class="progress-bar" role="progressbar" style="width: 0%; background-color: #10b981 !important;"></div>
                                                             </div>
                                                         </div>
-                                                        <!-- Performing -->
-                                                        <div class="mb-2 text-start">
-                                                            <div class="d-flex justify-content-between text-muted mb-1" style="font-size: 0.58rem;">
-                                                                <span class="fw-bold text-truncate">Performing (<span id="lbl-perf-total" class="fw-semi-bold">0</span>)</span>
-                                                                <span><span class="fw-semi-bold" id="lbl-perf-knox" style="color: #8a2be2 !important;">0</span> : <span class="fw-semi-bold" id="lbl-perf-dc" style="color: #f59e0b !important;">0</span> : <span class="fw-semi-bold" id="lbl-perf-tr" style="color: #0ea5e9 !important;">0</span></span>
+
+                                                        <!-- Bar 2: Portfolio Health (Performing vs Non-Performing) -->
+                                                        <div class="mb-3 text-start">
+                                                            <div class="d-flex justify-content-between align-items-center mb-1" style="font-size: 0.62rem;">
+                                                                <span class="fw-bold" style="color: #4f46e5;">Performing: <span id="lbl-sec-perf">0</span></span>
+                                                                <span class="fw-bold" style="color: #d97706;">Non-Perf: <span id="lbl-sec-np">0</span></span>
                                                             </div>
-                                                            <div class="progress" style="height: 24px; font-size: 0.72rem; font-weight: bold;">
-                                                                <div id="bar-perf-knox" class="progress-bar" role="progressbar" style="width: 0%; background-color: #8a2be2 !important;"></div>
-                                                                <div id="bar-perf-dc" class="progress-bar" role="progressbar" style="width: 0%; background-color: #f59e0b !important;"></div>
-                                                                <div id="bar-perf-tr" class="progress-bar" role="progressbar" style="width: 0%; background-color: #0ea5e9 !important;"></div>
+                                                            <div class="progress" style="height: 22px; border-radius: 6px; font-size: 0.68rem; font-weight: 700; background: #e2e8f0;">
+                                                                <div id="bar-sec-perf" class="progress-bar" role="progressbar" style="width: 0%; background-color: #6366f1 !important;"></div>
+                                                                <div id="bar-sec-np" class="progress-bar" role="progressbar" style="width: 0%; background-color: #f59e0b !important;"></div>
                                                             </div>
                                                         </div>
-                                                        <!-- Non-Performing -->
-                                                        <div class="mb-2 text-start">
-                                                            <div class="d-flex justify-content-between text-muted mb-1" style="font-size: 0.58rem;">
-                                                                <span class="fw-bold text-truncate">Non-Performing (<span id="lbl-np-total" class="fw-semi-bold">0</span>)</span>
-                                                                <span><span class="fw-semi-bold" id="lbl-np-knox" style="color: #8a2be2 !important;">0</span> : <span class="fw-semi-bold" id="lbl-np-dc" style="color: #f59e0b !important;">0</span> : <span class="fw-semi-bold" id="lbl-np-tr" style="color: #0ea5e9 !important;">0</span></span>
+
+                                                        <!-- Provider Count Summary Strip -->
+                                                        <div class="d-flex justify-content-between text-center gap-1 pt-1">
+                                                            <div class="flex-fill rounded-2 py-1 px-1" style="background: rgba(138,43,226,0.08);">
+                                                                <div style="font-size: 0.56rem; font-weight: 700; color: #7c3aed;">KNOX</div>
+                                                                <div id="cnt-prov-knox" style="font-size: 0.7rem; font-weight: 800; color: #1e293b;">0</div>
                                                             </div>
-                                                            <div class="progress" style="height: 24px; font-size: 0.72rem; font-weight: bold;">
-                                                                <div id="bar-np-knox" class="progress-bar" role="progressbar" style="width: 0%; background-color: #8a2be2 !important;"></div>
-                                                                <div id="bar-np-dc" class="progress-bar" role="progressbar" style="width: 0%; background-color: #f59e0b !important;"></div>
-                                                                <div id="bar-np-tr" class="progress-bar" role="progressbar" style="width: 0%; background-color: #0ea5e9 !important;"></div>
+                                                            <div class="flex-fill rounded-2 py-1 px-1" style="background: rgba(245,158,11,0.10);">
+                                                                <div style="font-size: 0.56rem; font-weight: 700; color: #d97706;">DATAC</div>
+                                                                <div id="cnt-prov-dc" style="font-size: 0.7rem; font-weight: 800; color: #1e293b;">0</div>
+                                                            </div>
+                                                            <div class="flex-fill rounded-2 py-1 px-1" style="background: rgba(14,165,233,0.10);">
+                                                                <div style="font-size: 0.56rem; font-weight: 700; color: #0284c7;">TRUST</div>
+                                                                <div id="cnt-prov-tr" style="font-size: 0.7rem; font-weight: 800; color: #1e293b;">0</div>
                                                             </div>
                                                         </div>
                                                     </div>
@@ -1188,65 +1184,101 @@
                                         document.querySelectorAll('.mobile-sec-col').forEach(el => el.style.display = '');
                                         document.querySelectorAll('.laptop-sec-col').forEach(el => el.style.display = 'none');
 
-                                        // Populate HTML Progress Bars for Mobiles (Knox, Datacultr, Trustonic)
+                                        // Store latest provider data and render interactive tabbed view
                                         const barData = data.mobileSecurityBarData || { knox: [0,0,0,0], datacultr: [0,0,0,0], trustonic: [0,0,0,0] };
-                                        const trArr = barData.trustonic || [0,0,0,0];
+                                        window._mobileSecBarData = {
+                                            knox: barData.knox || [0,0,0,0],
+                                            datacultr: barData.datacultr || [0,0,0,0],
+                                            trustonic: barData.trustonic || [0,0,0,0]
+                                        };
+                                        if (!window._secProviderSelected) window._secProviderSelected = 'all';
 
-                                        const keys = ['locked', 'unlocked', 'perf', 'np'];
-                                        keys.forEach((key, idx) => {
-                                            const knoxVal = barData.knox[idx] || 0;
-                                            const dcVal = barData.datacultr[idx] || 0;
-                                            const trVal = trArr[idx] || 0;
-                                            const total = knoxVal + dcVal + trVal;
+                                        // Update 3-provider total pills
+                                        const kTot = (window._mobileSecBarData.knox[0] || 0) + (window._mobileSecBarData.knox[1] || 0);
+                                        const dTot = (window._mobileSecBarData.datacultr[0] || 0) + (window._mobileSecBarData.datacultr[1] || 0);
+                                        const tTot = (window._mobileSecBarData.trustonic[0] || 0) + (window._mobileSecBarData.trustonic[1] || 0);
+                                        document.getElementById('cnt-prov-knox').innerText = formatNum(kTot);
+                                        document.getElementById('cnt-prov-dc').innerText = formatNum(dTot);
+                                        document.getElementById('cnt-prov-tr').innerText = formatNum(tTot);
 
-                                            document.getElementById('lbl-' + key + '-knox').innerText = formatNum(knoxVal);
-                                            document.getElementById('lbl-' + key + '-dc').innerText = formatNum(dcVal);
-                                            const trLbl = document.getElementById('lbl-' + key + '-tr');
-                                            if (trLbl) trLbl.innerText = formatNum(trVal);
-                                            const totalEl = document.getElementById('lbl-' + key + '-total');
-                                            if (totalEl) totalEl.innerText = formatNum(total);
+                                        window.renderMobileSecurityTab = function(provider) {
+                                            window._secProviderSelected = provider;
+                                            const d = window._mobileSecBarData || { knox: [0,0,0,0], datacultr: [0,0,0,0], trustonic: [0,0,0,0] };
+                                            let locked = 0, unlocked = 0, perf = 0, np = 0, label = 'All';
 
-                                            let knoxPct = 0;
-                                            let dcPct = 0;
-                                            let trPct = 0;
-                                            if (total > 0) {
-                                                knoxPct = Math.round((knoxVal / total) * 100);
-                                                dcPct = Math.round((dcVal / total) * 100);
-                                                trPct = Math.round((trVal / total) * 100);
+                                            if (provider === 'knox') {
+                                                [locked, unlocked, perf, np] = d.knox;
+                                                label = 'Knox';
+                                            } else if (provider === 'datacultr') {
+                                                [locked, unlocked, perf, np] = d.datacultr;
+                                                label = 'Datacultr';
+                                            } else if (provider === 'trustonic') {
+                                                [locked, unlocked, perf, np] = d.trustonic;
+                                                label = 'Trustonic';
+                                            } else {
+                                                locked = (d.knox[0]||0) + (d.datacultr[0]||0) + (d.trustonic[0]||0);
+                                                unlocked = (d.knox[1]||0) + (d.datacultr[1]||0) + (d.trustonic[1]||0);
+                                                perf = (d.knox[2]||0) + (d.datacultr[2]||0) + (d.trustonic[2]||0);
+                                                np = (d.knox[3]||0) + (d.datacultr[3]||0) + (d.trustonic[3]||0);
                                             }
 
-                                            const kBar = document.getElementById('bar-' + key + '-knox');
-                                            const dBar = document.getElementById('bar-' + key + '-dc');
-                                            const tBar = document.getElementById('bar-' + key + '-tr');
+                                            const lockSum = locked + unlocked;
+                                            const perfSum = perf + np;
+                                            const lockedPct = lockSum > 0 ? Math.round((locked / lockSum) * 100) : 0;
+                                            const unlockedPct = lockSum > 0 ? (100 - lockedPct) : 0;
+                                            const perfPct = perfSum > 0 ? Math.round((perf / perfSum) * 100) : 0;
+                                            const npPct = perfSum > 0 ? (100 - perfPct) : 0;
 
-                                            kBar.style.width = knoxPct + '%';
-                                            kBar.innerText = knoxPct > 0 ? knoxPct + '%' : '';
+                                            document.getElementById('sec-active-total').innerText = label + ': ' + formatNum(lockSum);
+                                            document.getElementById('lbl-sec-locked').innerText = formatNum(locked);
+                                            document.getElementById('lbl-sec-unlocked').innerText = formatNum(unlocked);
+                                            document.getElementById('lbl-sec-perf').innerText = formatNum(perf);
+                                            document.getElementById('lbl-sec-np').innerText = formatNum(np);
 
-                                            dBar.style.width = dcPct + '%';
-                                            dBar.innerText = dcPct > 0 ? dcPct + '%' : '';
+                                            const bLocked = document.getElementById('bar-sec-locked');
+                                            const bUnlocked = document.getElementById('bar-sec-unlocked');
+                                            const bPerf = document.getElementById('bar-sec-perf');
+                                            const bNp = document.getElementById('bar-sec-np');
 
-                                            if (tBar) {
-                                                tBar.style.width = trPct + '%';
-                                                tBar.innerText = trPct > 0 ? trPct + '%' : '';
-                                            }
-                                        });
+                                            bLocked.style.width = lockedPct + '%';
+                                            bLocked.innerText = lockedPct >= 12 ? lockedPct + '%' : '';
+                                            bUnlocked.style.width = unlockedPct + '%';
+                                            bUnlocked.innerText = unlockedPct >= 12 ? unlockedPct + '%' : '';
+                                            bPerf.style.width = perfPct + '%';
+                                            bPerf.innerText = perfPct >= 12 ? perfPct + '%' : '';
+                                            bNp.style.width = npPct + '%';
+                                            bNp.innerText = npPct >= 12 ? npPct + '%' : '';
 
-                                        const lockedTot = (barData.knox[0] || 0) + (barData.datacultr[0] || 0) + (trArr[0] || 0);
-                                        const unlockedTot = (barData.knox[1] || 0) + (barData.datacultr[1] || 0) + (trArr[1] || 0);
-                                        const perfTot = (barData.knox[2] || 0) + (barData.datacultr[2] || 0) + (trArr[2] || 0);
-                                        const npTot = (barData.knox[3] || 0) + (barData.datacultr[3] || 0) + (trArr[3] || 0);
+                                            // Highlight active tab
+                                            const activeColors = { all: '#6366f1', knox: '#8a2be2', datacultr: '#f59e0b', trustonic: '#0ea5e9' };
+                                            const idleColors = { all: '#475569', knox: '#6b21a8', datacultr: '#b45309', trustonic: '#0369a1' };
+                                            document.querySelectorAll('#secProviderTabs .sec-tab-btn').forEach(btn => {
+                                                const p = btn.getAttribute('data-provider');
+                                                if (p === provider) {
+                                                    btn.classList.add('active');
+                                                    btn.style.background = activeColors[p] || '#6366f1';
+                                                    btn.style.color = '#ffffff';
+                                                } else {
+                                                    btn.classList.remove('active');
+                                                    btn.style.background = 'transparent';
+                                                    btn.style.color = idleColors[p] || '#475569';
+                                                }
+                                            });
 
-                                        const perfSum = perfTot + npTot;
-                                        const lockSum = lockedTot + unlockedTot;
+                                            document.getElementById("device-sec-text").innerHTML =
+                                                '<span class="fw-bold text-700">' + label + ' — Perf: ' + perfPct + '% | Non-Perf: ' + npPct + '%</span><br>' +
+                                                '<span class="fw-bold text-700">Locked: ' + lockedPct + '% | Unlocked: ' + unlockedPct + '%</span>';
+                                        };
 
-                                        const perfPctStr = perfSum > 0 ? ' (' + Math.round((perfTot / perfSum) * 100) + '%)' : '';
-                                        const npPctStr = perfSum > 0 ? ' (' + Math.round((npTot / perfSum) * 100) + '%)' : '';
-                                        const lockedPctStr = lockSum > 0 ? ' (' + Math.round((lockedTot / lockSum) * 100) + '%)' : '';
-                                        const unlockedPctStr = lockSum > 0 ? ' (' + Math.round((unlockedTot / lockSum) * 100) + '%)' : '';
+                                        // Bind tab clicks once
+                                        if (!window._secTabsBound) {
+                                            window._secTabsBound = true;
+                                            document.querySelectorAll('#secProviderTabs .sec-tab-btn').forEach(btn => {
+                                                btn.addEventListener('click', () => window.renderMobileSecurityTab(btn.getAttribute('data-provider')));
+                                            });
+                                        }
 
-                                         document.getElementById("device-sec-text").innerHTML =
-                                            '<span class="fw-bold text-700">Totals:Perf: ' + formatNum(perfTot) + perfPctStr + ' | Non-Perf: ' + formatNum(npTot) + npPctStr + '</span><br>' +
-                                            '<span class="fw-bold text-700">Locked: ' + formatNum(lockedTot) + lockedPctStr + ' | Unlocked: ' + formatNum(unlockedTot) + unlockedPctStr + '</span>';
+                                        window.renderMobileSecurityTab(window._secProviderSelected);
                                     } else {
                                         document.querySelectorAll('.mobile-sec-col').forEach(el => el.style.display = 'none');
                                         document.querySelectorAll('.laptop-sec-col').forEach(el => el.style.display = '');
