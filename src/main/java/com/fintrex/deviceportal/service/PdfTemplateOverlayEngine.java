@@ -205,13 +205,16 @@ public class PdfTemplateOverlayEngine {
     private record StampField(Rectangle rect, String value, float fontSize) {}
 
     private record TextToken(float xLeft, float xRight, float baselineY, float fontSize, String text) {
-        boolean isUnderline() {
+        boolean isRuleGlyphs() {
             String t = text.trim();
             if (t.isEmpty()) return false;
-            boolean allRuleChars = t.chars().allMatch(c ->
+            return t.chars().allMatch(c ->
                     c == '_' || c == '.' || c == '-' || c == ' '
                     || c == '\u2026' || c == '\u00B7' || c == '\u2022' || c == '\u2500');
-            return allRuleChars && (t.length() >= 3 || t.indexOf('\u2026') >= 0);
+        }
+        boolean isUnderline() {
+            String t = text.trim();
+            return isRuleGlyphs() && (t.length() >= 3 || t.indexOf('\u2026') >= 0);
         }
         boolean endsWithColon() {
             String t = text.trim();
@@ -262,10 +265,10 @@ public class PdfTemplateOverlayEngine {
                 TextToken prev = merged.get(merged.size() - 1);
                 boolean sameLine = Math.abs(prev.baselineY - cur.baselineY) <= 1.5f;
                 float gap = cur.xLeft - prev.xRight;
-                // Keep colons and underscores separate from preceding text if there's a gap > 3pt
+                // Keep colons and rule/underline glyphs strictly separate from normal words
                 boolean keepSeparate = (cur.text.trim().equals(":") && gap > 3f)
                         || (prev.endsWithColon() && !cur.text.trim().equals(":"))
-                        || (prev.isUnderline() != cur.isUnderline() && gap > 1.5f);
+                        || (prev.isRuleGlyphs() != cur.isRuleGlyphs());
                 if (sameLine && !keepSeparate && gap >= -1.5f && gap <= 4.5f) {
                     merged.set(merged.size() - 1, new TextToken(
                             prev.xLeft,
@@ -400,6 +403,7 @@ public class PdfTemplateOverlayEngine {
 
         // Auto-align to connecting colon (:), underline (____), or inline paragraph text on the PDF page
         Float snappedBaselineY = null;
+        TextToken matchedUnderline = null;
         if (pageTokens != null && !pageTokens.isEmpty()) {
             // 1. Check for a connecting colon (":") immediately to the left of the annotation box
             TextToken bestColon = null;
@@ -444,16 +448,16 @@ public class PdfTemplateOverlayEngine {
                     boolean horizOverlap = tok.xRight > x - 8f && tok.xLeft < rect.getRight() + 8f;
                     if (!horizOverlap) continue;
                     float dy = Math.abs(tok.baselineY - rect.getBottom());
-                    if (dy <= 10f && dy < bestUlDist) {
+                    if (dy <= 12f && dy < bestUlDist) {
                         bestUlDist = dy;
                         bestUnderline = tok;
                     }
                 }
                 if (bestUnderline != null) {
+                    matchedUnderline = bestUnderline;
                     snappedBaselineY = bestUnderline.baselineY + 2.2f;
-                    if (x < bestUnderline.xLeft) {
-                        x = bestUnderline.xLeft + 2f;
-                    }
+                    // Start near the beginning of the underline so long values use the full blank space
+                    x = bestUnderline.xLeft + 3f;
                 } else {
                     // 3. Check for connecting paragraph text immediately to the left on the same horizontal band
                     TextToken bestLeft = null;
@@ -483,7 +487,7 @@ public class PdfTemplateOverlayEngine {
 
         // Expand width rightwards up to the nearest sibling field on the same line (or page margin),
         // because CBS red annotation boxes are often sized only to the short label text.
-        float maxRight = pageRightLimit;
+        float maxRight = matchedUnderline != null ? Math.min(pageRightLimit, matchedUnderline.xRight) : pageRightLimit;
         for (StampField other : pageFields) {
             if (other == field) continue;
             Rectangle o = other.rect();
@@ -496,27 +500,40 @@ public class PdfTemplateOverlayEngine {
         if (snappedBaselineY != null && pageTokens != null) {
             for (TextToken tok : pageTokens) {
                 if (tok.isUnderline()) continue;
-                if (Math.abs(tok.baselineY - snappedBaselineY) <= 5f && tok.xLeft > x + 12f) {
-                    maxRight = Math.min(maxRight, tok.xLeft - 5f);
+                if (Math.abs(tok.baselineY - snappedBaselineY) <= 5.5f && tok.xLeft > x + 12f) {
+                    maxRight = Math.min(maxRight, tok.xLeft - 4f);
                 }
             }
         }
 
-        float w = Math.max(rect.getWidth(), Math.min(maxRight - x, Math.max(rect.getWidth(), 180f)));
+        float w = Math.max(36f, Math.min(maxRight - x, pageRightLimit - x));
         float drawFontSize = field.fontSize();
         float textWidth = font.getWidth(field.value(), drawFontSize);
-        if (textWidth > w && maxRight - x > w) {
-            w = maxRight - x;
+
+        // Multi-line underline flow: if value is wider than the first underline AND there are free
+        // continuation underlines directly beneath it (e.g. Lien/PG/Affidavit legal paragraphs),
+        // flow the text cleanly across each underline's exact baseline & left/right bounds!
+        if (matchedUnderline != null && (textWidth > w || field.value().contains("\n"))) {
+            List<TextToken> flowLines = findContinuationUnderlines(matchedUnderline, pageTokens, pageFields, field);
+            if (flowLines.size() > 1) {
+                drawAcrossUnderlines(pdfCanvas, font, field.value(), flowLines, x, maxRight, drawFontSize);
+                return;
+            }
         }
-        w = Math.max(36f, Math.min(w, pageRightLimit - x));
 
         boolean isMultiLine = field.value().contains("\n");
         if (!isMultiLine) {
-            if (textWidth > w && textWidth <= w * 1.45f) {
-                drawFontSize = Math.max(7.2f, drawFontSize * (w / textWidth) * 0.96f);
-            } else if (textWidth > w * 1.45f) {
-                isMultiLine = true;
-                drawFontSize = Math.min(drawFontSize, 8.2f);
+            if (textWidth > w) {
+                // Shrink font to fit cleanly on the single underline without colliding with ')' or following words
+                float fitted = drawFontSize * (w / textWidth) * 0.97f;
+                if (fitted >= 6.0f) {
+                    drawFontSize = fitted;
+                } else if (matchedUnderline == null) {
+                    isMultiLine = true;
+                    drawFontSize = Math.min(drawFontSize, 8.0f);
+                } else {
+                    drawFontSize = 6.0f;
+                }
             }
         } else {
             drawFontSize = Math.min(drawFontSize, 8.5f);
@@ -565,6 +582,152 @@ public class PdfTemplateOverlayEngine {
             }
             canvas.add(p);
         }
+    }
+
+    private List<TextToken> findContinuationUnderlines(
+            TextToken firstUl,
+            List<TextToken> pageTokens,
+            List<StampField> pageFields,
+            StampField currentField) {
+
+        List<TextToken> result = new ArrayList<>();
+        result.add(firstUl);
+
+        // Only the rightmost field on a line may flow onto continuation underlines below
+        // (e.g. in "(Holder of NIC No. _____) of _____", NIC stays inside its own blank and only Address flows down).
+        Rectangle curRect = currentField.rect();
+        for (StampField sf : pageFields) {
+            if (sf == currentField) continue;
+            Rectangle o = sf.rect();
+            boolean sameBand = o.getBottom() < curRect.getTop() + 6f && o.getTop() > curRect.getBottom() - 6f;
+            if (sameBand && o.getX() > curRect.getX() + 10f) {
+                return result;
+            }
+        }
+
+        TextToken prev = firstUl;
+
+        for (int step = 0; step < 3; step++) {
+            TextToken nextUl = null;
+            float bestDy = Float.MAX_VALUE;
+            for (TextToken tok : pageTokens) {
+                if (!tok.isUnderline()) continue;
+                float dy = prev.baselineY - tok.baselineY;
+                if (dy < 10f || dy > 28f) continue;
+                if (tok.xRight - tok.xLeft < 60f) continue;
+
+                // Must not have a non-underline word before it on the same line (true continuation blank line)
+                boolean hasPrefixWord = false;
+                for (TextToken otherTok : pageTokens) {
+                    if (otherTok.isUnderline()) continue;
+                    if (Math.abs(otherTok.baselineY - tok.baselineY) <= 5f && otherTok.xRight <= tok.xLeft + 4f) {
+                        hasPrefixWord = true;
+                        break;
+                    }
+                }
+                if (hasPrefixWord) continue;
+
+                // Must not already belong to another annotation field
+                boolean ownedByOther = false;
+                for (StampField sf : pageFields) {
+                    if (sf == currentField) continue;
+                    Rectangle r = sf.rect();
+                    if (Math.abs(tok.baselineY - r.getBottom()) <= 12f
+                            && tok.xRight > r.getX() - 8f && tok.xLeft < r.getRight() + 8f) {
+                        ownedByOther = true;
+                        break;
+                    }
+                }
+                if (ownedByOther) continue;
+
+                if (dy < bestDy) {
+                    bestDy = dy;
+                    nextUl = tok;
+                }
+            }
+            if (nextUl == null) break;
+            result.add(nextUl);
+            prev = nextUl;
+        }
+        return result;
+    }
+
+    private void drawAcrossUnderlines(
+            PdfCanvas pdfCanvas,
+            PdfFont font,
+            String rawText,
+            List<TextToken> lines,
+            float firstX,
+            float firstMaxRight,
+            float initialFontSize) {
+
+        String clean = rawText.replace("\r\n", " ").replace("\n", " ").replaceAll("\\s+", " ").trim();
+        float[] lineStarts = new float[lines.size()];
+        float[] lineWidths = new float[lines.size()];
+        for (int i = 0; i < lines.size(); i++) {
+            TextToken ul = lines.get(i);
+            lineStarts[i] = (i == 0) ? firstX : (ul.xLeft + 3f);
+            float right = (i == 0) ? Math.min(ul.xRight, firstMaxRight) : (ul.xRight - 3f);
+            lineWidths[i] = Math.max(40f, right - lineStarts[i]);
+        }
+
+        // Find the largest font size (between initialFontSize and 6.5pt) where all words fit across the underline slots
+        float chosenSize = initialFontSize;
+        List<String> wrapped = null;
+        for (float sz = initialFontSize; sz >= 6.5f; sz -= 0.5f) {
+            List<String> attempt = wrapToLineWidths(clean, font, sz, lineWidths);
+            if (attempt.size() <= lines.size()) {
+                chosenSize = sz;
+                wrapped = attempt;
+                break;
+            }
+        }
+        if (wrapped == null) {
+            chosenSize = 6.5f;
+            wrapped = wrapToLineWidths(clean, font, chosenSize, lineWidths);
+        }
+
+        pdfCanvas.saveState();
+        pdfCanvas.setFillColor(ColorConstants.BLACK);
+        int count = Math.min(wrapped.size(), lines.size());
+        for (int i = 0; i < count; i++) {
+            String lineText = wrapped.get(i);
+            if (lineText.isEmpty()) continue;
+            float y = lines.get(i).baselineY + 2.2f;
+            pdfCanvas.beginText();
+            pdfCanvas.setFontAndSize(font, chosenSize);
+            pdfCanvas.moveText(lineStarts[i], y);
+            pdfCanvas.showText(lineText);
+            pdfCanvas.endText();
+        }
+        pdfCanvas.restoreState();
+    }
+
+    private List<String> wrapToLineWidths(String text, PdfFont font, float fontSize, float[] lineWidths) {
+        String[] words = text.split("\\s+");
+        List<String> out = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        int lineIdx = 0;
+
+        for (String word : words) {
+            float limit = lineWidths[Math.min(lineIdx, lineWidths.length - 1)];
+            String candidate = cur.length() == 0 ? word : (cur + " " + word);
+            if (font.getWidth(candidate, fontSize) <= limit) {
+                cur.setLength(0);
+                cur.append(candidate);
+            } else {
+                if (cur.length() > 0) {
+                    out.add(cur.toString());
+                    cur.setLength(0);
+                    lineIdx++;
+                }
+                cur.append(word);
+            }
+        }
+        if (cur.length() > 0) {
+            out.add(cur.toString());
+        }
+        return out;
     }
 
     /**
