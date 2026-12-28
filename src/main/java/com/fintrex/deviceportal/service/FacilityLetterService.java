@@ -51,31 +51,41 @@ public class FacilityLetterService {
             new LetterSeed("RMV No Objection Letter", "RMV No Objection Letter", "ALL", 10),
             new LetterSeed("RMV No Objection Letter Joint", "RMV No Objection Letter Joint", "ALL", 10),
             new LetterSeed("RO TO RO Letter", "RO TO RO LETTER", "ALL", 10),
-            new LetterSeed("Sale of Vehicle (RO to RO - One Asset)", "Sale of Vehicle for RO to RO-one asset", "ALL", 10),
+            new LetterSeed("Sale of Vehicle (RO to RO - One Asset)", "Sale of Vehicle for RO to RO-one asset", "ALL",
+                    10),
             new LetterSeed("Schedule Last Page", "shedule last page", "ALL", 9),
             new LetterSeed("Stamp Duty Letter", "Stamp Duty Letter", "ALL", 10),
             new LetterSeed("Stamp Duty Letter Joint", "Stamp Duty Letter Joint", "ALL", 10),
-            new LetterSeed("Vehicle Colour Change Letter", "Vehicle Colour Change Letter", "ALL", 10)
-    );
+            new LetterSeed("Vehicle Colour Change Letter", "Vehicle Colour Change Letter", "ALL", 10));
 
-    private record LetterSeed(String displayName, String fileName, String category, int fontSize) {}
+    private record LetterSeed(String displayName, String fileName, String category, int fontSize) {
+    }
 
-    public record GeneratedLetter(byte[] bytes, String downloadFileName, String contentType) {}
+    public record GeneratedLetter(byte[] bytes, String downloadFileName, String contentType) {
+    }
+
+    private static final String CBS_PDF_PREFIX = "cbs::";
 
     @Value("${letters.templates-dir:${catalina.base:.}/letters}")
     private String templatesDirConfig;
 
+    @Value("${letters.cbs-templates-dir:${catalina.base:.}/letters-cbs}")
+    private String cbsTemplatesDirConfig;
+
     private final JdbcTemplate primaryJdbc;
     private final NamedParameterJdbcTemplate primaryNamedJdbc;
     private final LetterDocumentEngine documentEngine;
+    private final PdfTemplateOverlayEngine pdfOverlayEngine;
 
     public FacilityLetterService(
             JdbcTemplate primaryJdbc,
             NamedParameterJdbcTemplate primaryNamedJdbc,
-            LetterDocumentEngine documentEngine) {
+            LetterDocumentEngine documentEngine,
+            PdfTemplateOverlayEngine pdfOverlayEngine) {
         this.primaryJdbc = primaryJdbc;
         this.primaryNamedJdbc = primaryNamedJdbc;
         this.documentEngine = documentEngine;
+        this.pdfOverlayEngine = pdfOverlayEngine;
     }
 
     @PostConstruct
@@ -89,6 +99,96 @@ public class FacilityLetterService {
         return Paths.get(templatesDirConfig).toAbsolutePath().normalize();
     }
 
+    public Path getCbsTemplatesDirectory() {
+        Path configured = Paths.get(cbsTemplatesDirConfig).toAbsolutePath().normalize();
+        if (Files.isDirectory(configured)) {
+            return configured;
+        }
+        Path localLeaseDocs = Paths.get("docs", "Lease documents").toAbsolutePath().normalize();
+        if (Files.isDirectory(localLeaseDocs)) {
+            return localLeaseDocs;
+        }
+        Path localDocs = Paths.get("docs", "TEMPLATE DOCUMENTS FOR CBS").toAbsolutePath().normalize();
+        if (Files.isDirectory(localDocs)) {
+            return localDocs;
+        }
+        return configured;
+    }
+
+    /**
+     * Scans the external CBS PDF templates folder (outside Git).
+     * Supports both:
+     *  - Flat 1-level Lease Documents folders: "<ClientType> 2W, 3W, 4W Registered|Unregistered/<Letter>.pdf"
+     *  - Nested 2-level folders: "<Product Pack>/<Client Type>/[Subfolder]/<Letter>.pdf"
+     */
+    public List<Map<String, Object>> getCbsPdfTemplates() {
+        Path root = getCbsTemplatesDirectory();
+        if (!Files.isDirectory(root)) {
+            return List.of();
+        }
+        List<Map<String, Object>> list = new ArrayList<>();
+        try (var stream = Files.walk(root)) {
+            List<Path> pdfs = stream
+                    .filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".pdf"))
+                    .sorted()
+                    .toList();
+
+            for (Path pdf : pdfs) {
+                Path rel = root.relativize(pdf);
+                String relUnix = rel.toString().replace('\\', '/');
+                String[] parts = relUnix.split("/");
+
+                String clientType;
+                String regStatus;
+                String subGroup = "";
+
+                if (parts.length == 2) {
+                    // New Lease documents layout: "<ClientType> 2W, 3W, 4W [Registered|Unregistered]/<file>.pdf"
+                    String folder = parts[0];
+                    String fl = folder.toLowerCase(Locale.ROOT);
+                    if (fl.contains("co. applicant") || fl.contains("co applicant") || fl.contains("joint")) {
+                        clientType = "Applicant & Co. Applicant";
+                    } else if (fl.contains("limited") || fl.contains("corporate")) {
+                        clientType = "Limited Liability";
+                    } else if (fl.contains("individual")) {
+                        clientType = "Individual";
+                    } else {
+                        clientType = folder;
+                    }
+                    regStatus = fl.contains("unregistered") ? "Unregistered"
+                            : (fl.contains("registered") ? "Registered" : "All");
+                } else {
+                    // Legacy 2+ level layout fallback
+                    regStatus = parts.length >= 1 ? parts[0] : "All";
+                    clientType = parts.length >= 2 ? parts[1] : "All";
+                    subGroup = parts.length >= 4 ? parts[2] : "";
+                }
+
+                String rawName = pdf.getFileName().toString();
+                String baseName = rawName.substring(0, rawName.length() - 4)
+                        .replaceFirst("^\\d+\\.\\s*", "")
+                        .replaceAll("\\s{2,}", " ")
+                        .trim();
+                String displayName = subGroup.isEmpty() ? baseName : (baseName + " [" + subGroup + "]");
+
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("file_name", CBS_PDF_PREFIX + relUnix);
+                item.put("letter_name", displayName);
+                item.put("client_type", clientType);
+                item.put("product_pack", regStatus);
+                item.put("reg_status", regStatus);
+                item.put("sub_group", subGroup);
+                item.put("template_format", "PDF");
+                list.add(item);
+            }
+            list.sort(Comparator.comparing(m -> String.valueOf(m.get("letter_name")), String.CASE_INSENSITIVE_ORDER));
+        } catch (IOException e) {
+            log.warn("Unable to scan CBS PDF templates directory {}: {}", root, e.getMessage());
+        }
+        return list;
+    }
+
     private void ensureTemplatesDirectoryAndSyncDefaults() {
         try {
             Path dir = getTemplatesDirectory();
@@ -99,7 +199,8 @@ public class FacilityLetterService {
             int copied = 0;
             for (Resource res : resources) {
                 String filename = res.getFilename();
-                if (filename == null) continue;
+                if (filename == null)
+                    continue;
                 Path target = dir.resolve(filename);
                 if (!Files.exists(target)) {
                     try (InputStream in = res.getInputStream()) {
@@ -165,6 +266,7 @@ public class FacilityLetterService {
                     """);
 
             ensureColumn("cbs", "leasing_details", "vendor_name", "VARCHAR(200) DEFAULT NULL");
+            ensureColumn("cbs", "leasing_insurance", "insurance_address", "VARCHAR(300) DEFAULT NULL");
 
             primaryJdbc.execute("""
                     CREATE TABLE IF NOT EXISTS device_portal.letter_print_log (
@@ -191,7 +293,8 @@ public class FacilityLetterService {
                     )
                     """);
 
-            // Safely add new columns if letter_print_log already existed from an earlier version
+            // Safely add new columns if letter_print_log already existed from an earlier
+            // version
             ensureColumn("device_portal", "letter_print_log", "letter_file_name", "VARCHAR(200) DEFAULT NULL");
             ensureColumn("device_portal", "letter_print_log", "font_size", "INT NOT NULL DEFAULT 10");
             ensureColumn("device_portal", "letter_print_log", "customer_nic", "VARCHAR(40) DEFAULT NULL");
@@ -282,7 +385,8 @@ public class FacilityLetterService {
     }
 
     /**
-     * Fetches loans from cbs.loan for the selected lending product (matched via cbs.product.code_val).
+     * Fetches loans from cbs.loan for the selected lending product (matched via
+     * cbs.product.code_val).
      */
     public List<Map<String, Object>> searchLeases(String productId, String query) {
         String q = query == null ? "" : query.trim();
@@ -356,21 +460,35 @@ public class FacilityLetterService {
             String outputFormat,
             String username) {
 
-        Map<String, Object> templateMeta = primaryJdbc.queryForList("""
-                SELECT letter_name, file_name, font_size
-                FROM device_portal.letter_template
-                WHERE file_name = ? AND is_active = 1
-                LIMIT 1
-                """, letterFileName).stream().findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Letter template not found: " + letterFileName));
+        boolean isCbsPdf = letterFileName != null && letterFileName.startsWith(CBS_PDF_PREFIX);
+        String displayName;
+        String resolvedFileName;
+        int fontSize = 10;
+        Path templatePath;
 
-        String displayName = String.valueOf(templateMeta.get("letter_name"));
-        String resolvedFileName = String.valueOf(templateMeta.get("file_name"));
-        int fontSize = ((Number) templateMeta.get("font_size")).intValue();
+        if (isCbsPdf) {
+            resolvedFileName = letterFileName;
+            templatePath = resolveCbsPdfTemplatePath(letterFileName);
+            String fn = templatePath.getFileName().toString();
+            displayName = fn.toLowerCase(Locale.ROOT).endsWith(".pdf") ? fn.substring(0, fn.length() - 4) : fn;
+        } else {
+            Map<String, Object> templateMeta = primaryJdbc.queryForList("""
+                    SELECT letter_name, file_name, font_size
+                    FROM device_portal.letter_template
+                    WHERE file_name = ? AND is_active = 1
+                    LIMIT 1
+                    """, letterFileName).stream().findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("Letter template not found: " + letterFileName));
 
-        Path templatePath = resolveTemplatePath(resolvedFileName);
+            displayName = String.valueOf(templateMeta.get("letter_name"));
+            resolvedFileName = String.valueOf(templateMeta.get("file_name"));
+            fontSize = ((Number) templateMeta.get("font_size")).intValue();
+            templatePath = resolveTemplatePath(resolvedFileName);
+        }
+
         LetterDocumentEngine.RenderMode mode = LetterDocumentEngine.RenderMode.fromString(letterType);
-        boolean isDocFormatBlank = (accountNo == null || accountNo.isBlank()) && mode == LetterDocumentEngine.RenderMode.DOC_FORMAT;
+        boolean isDocFormatBlank = (accountNo == null || accountNo.isBlank())
+                && mode == LetterDocumentEngine.RenderMode.DOC_FORMAT;
 
         Map<String, String> placeholders;
         String cusFullName = "Document Template";
@@ -401,9 +519,15 @@ public class FacilityLetterService {
         }
 
         boolean isDocx = "DOCX".equalsIgnoreCase(outputFormat);
-        byte[] bytes = isDocx
-                ? documentEngine.generateDocx(templatePath, placeholders, mode)
-                : documentEngine.generatePdf(templatePath, placeholders, mode, fontSize);
+        if (isCbsPdf && isDocx) {
+            throw new IllegalArgumentException(
+                    "CBS PDF templates are native PDF only and cannot be downloaded as DOCX.");
+        }
+        byte[] bytes = isCbsPdf
+                ? pdfOverlayEngine.generatePdf(templatePath, placeholders, mode)
+                : (isDocx
+                        ? documentEngine.generateDocx(templatePath, placeholders, mode)
+                        : documentEngine.generatePdf(templatePath, placeholders, mode, fontSize));
 
         String safeFileBase = (displayName + " - " + cusFullName).replaceAll("[\\\\/:*?\"<>|]", "_");
         String downloadName = safeFileBase + (isDocx ? ".docx" : ".pdf");
@@ -431,8 +555,10 @@ public class FacilityLetterService {
     }
 
     /**
-     * Reprints a previously generated letter directly from device_portal.letter_print_log
-     * using its saved placeholder snapshot (or re-fetching from cbs.loan for older logs).
+     * Reprints a previously generated letter directly from
+     * device_portal.letter_print_log
+     * using its saved placeholder snapshot (or re-fetching from cbs.loan for older
+     * logs).
      */
     public GeneratedLetter reprintLetter(long logId, String outputFormatOverride, String username) {
         Map<String, Object> record = primaryJdbc.queryForList("""
@@ -455,21 +581,25 @@ public class FacilityLetterService {
                     """, displayName).stream().findFirst()
                     .orElseThrow(() -> new IllegalArgumentException("Template not found for letter: " + displayName));
             fileName = str(tmpl.get("file_name"));
-            if (tmpl.get("font_size") instanceof Number n) fontSize = n.intValue();
+            if (tmpl.get("font_size") instanceof Number n)
+                fontSize = n.intValue();
         }
 
-        Path templatePath = resolveTemplatePath(fileName);
-        LetterDocumentEngine.RenderMode mode = LetterDocumentEngine.RenderMode.fromString(str(record.get("letter_type")));
+        boolean isCbsPdf = fileName.startsWith(CBS_PDF_PREFIX);
+        Path templatePath = isCbsPdf ? resolveCbsPdfTemplatePath(fileName) : resolveTemplatePath(fileName);
+        LetterDocumentEngine.RenderMode mode = LetterDocumentEngine.RenderMode
+                .fromString(str(record.get("letter_type")));
         String fmt = (outputFormatOverride != null && !outputFormatOverride.isBlank())
                 ? outputFormatOverride.trim().toUpperCase(Locale.ROOT)
                 : str(record.get("output_format"));
-        boolean isDocx = "DOCX".equalsIgnoreCase(fmt);
+        boolean isDocx = !isCbsPdf && "DOCX".equalsIgnoreCase(fmt);
 
         Map<String, String> placeholders = null;
         String json = str(record.get("placeholders_json"));
         if (!json.isBlank()) {
             try {
-                placeholders = MAPPER.readValue(json, new TypeReference<Map<String, String>>() {});
+                placeholders = MAPPER.readValue(json, new TypeReference<Map<String, String>>() {
+                });
             } catch (Exception e) {
                 log.warn("Unable to parse saved placeholders_json for log #{}: {}", logId, e.getMessage());
             }
@@ -484,9 +614,11 @@ public class FacilityLetterService {
             }
         }
 
-        byte[] bytes = isDocx
-                ? documentEngine.generateDocx(templatePath, placeholders, mode)
-                : documentEngine.generatePdf(templatePath, placeholders, mode, fontSize);
+        byte[] bytes = isCbsPdf
+                ? pdfOverlayEngine.generatePdf(templatePath, placeholders, mode)
+                : (isDocx
+                        ? documentEngine.generateDocx(templatePath, placeholders, mode)
+                        : documentEngine.generatePdf(templatePath, placeholders, mode, fontSize));
 
         try {
             primaryJdbc.update("""
@@ -501,7 +633,8 @@ public class FacilityLetterService {
         }
 
         String cusFullName = str(record.get("customer_name"));
-        if (cusFullName.isBlank()) cusFullName = "Customer";
+        if (cusFullName.isBlank())
+            cusFullName = "Customer";
         String safeFileBase = (displayName + " - " + cusFullName + " (Reprint)").replaceAll("[\\\\/:*?\"<>|]", "_");
         String downloadName = safeFileBase + (isDocx ? ".docx" : ".pdf");
         String contentType = isDocx
@@ -514,9 +647,21 @@ public class FacilityLetterService {
     private Path resolveTemplatePath(String resolvedFileName) {
         Path templatePath = getTemplatesDirectory().resolve(resolvedFileName + ".docx").normalize();
         if (!templatePath.startsWith(getTemplatesDirectory()) || !Files.exists(templatePath)) {
-            throw new IllegalArgumentException("Template file missing in Tomcat letters directory: " + resolvedFileName + ".docx");
+            throw new IllegalArgumentException(
+                    "Template file missing in Tomcat letters directory: " + resolvedFileName + ".docx");
         }
         return templatePath;
+    }
+
+    private Path resolveCbsPdfTemplatePath(String prefixedRelPath) {
+        String rel = prefixedRelPath.substring(CBS_PDF_PREFIX.length());
+        Path root = getCbsTemplatesDirectory();
+        Path resolved = root.resolve(rel).normalize();
+        if (!resolved.startsWith(root) || !Files.exists(resolved)) {
+            throw new IllegalArgumentException(
+                    "CBS PDF template not found on server: " + rel + " (expected under " + root + ")");
+        }
+        return resolved;
     }
 
     private record PlaceholderResult(
@@ -526,7 +671,8 @@ public class FacilityLetterService {
             String agreementNo,
             BigDecimal facilityAmount,
             String productId,
-            String productName) {}
+            String productName) {
+    }
 
     private PlaceholderResult loadLeasePlaceholders(String accountNo, String letterDisplayName) {
         String sql = """
@@ -561,6 +707,7 @@ public class FacilityLetterService {
                     g3.address AS guarantor3_address,
                     ins.insurance_company,
                     ins.insurance_policy_no,
+                    ins.insurance_address,
                     oth.registration_no,
                     oth.chassis_no,
                     oth.engine_no,
@@ -607,12 +754,14 @@ public class FacilityLetterService {
 
         String cusFullName = str(r.get("customer_full_name"));
         String cusShortName = str(r.get("customer_short_name"));
-        if (cusShortName.isBlank()) cusShortName = cusFullName;
+        if (cusShortName.isBlank())
+            cusShortName = cusFullName;
         String cusNic = str(r.get("customer_nic"));
         String cusAddress = str(r.get("customer_address"));
 
         String agreementNo = str(r.get("legacy_account_no"));
-        if (agreementNo.isBlank()) agreementNo = str(r.get("account_no"));
+        if (agreementNo.isBlank())
+            agreementNo = str(r.get("account_no"));
 
         BigDecimal loanAmountBd = toBigDecimal(r.get("loan_amount"));
         String leaseAmount = formatMoney(r.get("loan_amount"));
@@ -621,7 +770,8 @@ public class FacilityLetterService {
         String rentalFormatted = formatMoney(r.get("rental"));
 
         String actDate = str(r.get("disbursed_date"));
-        if (actDate.isBlank()) actDate = str(r.get("start_date"));
+        if (actDate.isBlank())
+            actDate = str(r.get("start_date"));
         String actDateWord = formatActivationDateWords(actDate);
 
         String rentalStartDate = str(r.get("start_date"));
@@ -665,7 +815,8 @@ public class FacilityLetterService {
 
         String coFullName = str(r.get("co_borrower_full_name"));
         String coShortName = str(r.get("co_borrower_short_name"));
-        if (coShortName.isBlank()) coShortName = coFullName;
+        if (coShortName.isBlank())
+            coShortName = coFullName;
 
         String upfrontCharges = formatMoney(r.get("total_upfront_charges"));
         boolean isRmv = "RMV No Objection Letter".equalsIgnoreCase(letterDisplayName);
@@ -698,7 +849,8 @@ public class FacilityLetterService {
         p.put("cvgfh", nonBlankOrSpace(upfrontCharges));
         p.put("tblData", tblData);
 
-        // Co-applicant (from cbs.client via co_borrower_client_code) & auto-split address lines
+        // Co-applicant (from cbs.client via co_borrower_client_code) & auto-split
+        // address lines
         p.put("ApNm", nonBlankOrSpace(coShortName));
         p.put("nnia", nonBlankOrSpace(padRight13(str(r.get("co_borrower_nic")))));
         p.put("JcNm", nonBlankOrSpace(coFullName));
@@ -713,6 +865,7 @@ public class FacilityLetterService {
         // Insurance (from cbs.leasing_insurance)
         p.put("comn", nonBlankOrSpace(r.get("insurance_company")));
         p.put("polno", nonBlankOrSpace(r.get("insurance_policy_no")));
+        p.put("insAddress", nonBlankOrSpace(r.get("insurance_address")));
 
         // Guarantors 1, 2, 3 (from cbs.client)
         p.put("ghname", str(r.get("guarantor1_name")));
@@ -725,11 +878,65 @@ public class FacilityLetterService {
         p.put("ganc", nonBlankOrSpace(r.get("guarantor3_nic")));
         p.put("gdars", nonBlankOrSpace(r.get("guarantor3_address")));
 
-        // Rental dates
+        // Rental dates & derived composite fields for CBS PDF templates
         p.put("rentalStartDate", rentalStartDate.isBlank() ? "                            " : rentalStartDate);
         p.put("rentalEndDate", rentalEndDate.isBlank() ? "                            " : rentalEndDate);
         p.put("dfg", dueDate);
         p.put("dueDate", dueDate);
+        p.put("rentalAmount", rentalFormatted);
+        p.put("ratePercent", interestRate.isBlank() ? "" : interestRate + "%");
+        p.put("monthRange", tenor.isBlank() ? "" : ("1 - " + tenor));
+        p.put("tenorFromTo", (!rentalStartDate.isBlank() && !rentalEndDate.isBlank())
+                ? (rentalStartDate + " to " + rentalEndDate)
+                : tenor);
+
+        // Activation date split parts (Date / Month / 2-digit Year for "dated [Date] day of [Month] 20[Year]")
+        String actDayOrd = "";
+        String actMonthNm = "";
+        String actYear2 = "";
+        if (!actDate.isBlank() && actDate.length() >= 10) {
+            try {
+                LocalDate ad = LocalDate.parse(actDate.substring(0, 10));
+                actDayOrd = dayWithSuffix(ad.getDayOfMonth());
+                actMonthNm = ad.format(DateTimeFormatter.ofPattern("MMMM", Locale.ENGLISH));
+                actYear2 = String.format("%02d", ad.getYear() % 100);
+            } catch (Exception ignored) {
+            }
+        }
+        p.put("actDayOrdinal", actDayOrd);
+        p.put("actMonthName", actMonthNm);
+        p.put("actYearShort", actYear2);
+
+        String coNic = str(r.get("co_borrower_nic"));
+        p.put("client1And2ShortNames", coShortName.isBlank() ? cusShortName : (cusShortName + " & " + coShortName));
+        p.put("client1And2FullNames", coFullName.isBlank() ? cusFullName : (cusFullName + " & " + coFullName));
+        p.put("client1And2Nic", coNic.isBlank() ? cusNic : (cusNic + " / " + coNic));
+        p.put("client1And2Addresses", coAddress.isBlank() ? cusAddress : (cusAddress + " / " + coAddress));
+        p.put("clientNameWithNic", cusNic.isBlank() ? cusFullName : (cusFullName + " (" + cusNic + ")"));
+        p.put("clientFullNameAndAddress", cusAddress.isBlank() ? cusFullName : (cusFullName + ", " + cusAddress));
+        String coNameAddr = coFullName.isBlank() ? "" : (coAddress.isBlank() ? coFullName : (coFullName + ", " + coAddress));
+        p.put("client1And2FullNameAndAddress", coNameAddr.isBlank()
+                ? p.get("clientFullNameAndAddress")
+                : (p.get("clientFullNameAndAddress") + " & " + coNameAddr));
+
+        List<String> addrLines = new ArrayList<>();
+        for (String part : cusAddrParts) {
+            if (part != null && !part.isBlank())
+                addrLines.add(part);
+        }
+        p.put("clientAddressLines123", String.join("\n", addrLines));
+
+        List<String> guarantorsList = new ArrayList<>();
+        String g1Name = str(r.get("guarantor1_name"));
+        String g2Name = str(r.get("guarantor2_name"));
+        String g3Name = str(r.get("guarantor3_name"));
+        if (!g1Name.isBlank())
+            guarantorsList.add("1. " + g1Name);
+        if (!g2Name.isBlank())
+            guarantorsList.add("2. " + g2Name);
+        if (!g3Name.isBlank())
+            guarantorsList.add("3. " + g3Name);
+        p.put("guarantorsNumbered", String.join("\n", guarantorsList));
 
         return new PlaceholderResult(
                 p,
@@ -760,7 +967,8 @@ public class FacilityLetterService {
     }
 
     private static String formatActivationDateWords(String dateStr) {
-        if (dateStr == null || dateStr.isBlank()) return "";
+        if (dateStr == null || dateStr.isBlank())
+            return "";
         try {
             LocalDate d = LocalDate.parse(dateStr.substring(0, 10));
             return dayWithSuffix(d.getDayOfMonth()) + " Day Of " +
@@ -771,7 +979,8 @@ public class FacilityLetterService {
     }
 
     private static BigDecimal toBigDecimal(Object val) {
-        if (val == null) return null;
+        if (val == null)
+            return null;
         try {
             return new BigDecimal(String.valueOf(val).replace(",", "").trim());
         } catch (Exception e) {
@@ -780,7 +989,8 @@ public class FacilityLetterService {
     }
 
     private static String formatMoney(Object val) {
-        if (val == null) return "";
+        if (val == null)
+            return "";
         try {
             BigDecimal bd = new BigDecimal(String.valueOf(val).replace(",", "").trim());
             return new DecimalFormat("#,##0.00").format(bd);
@@ -790,7 +1000,8 @@ public class FacilityLetterService {
     }
 
     private static String formatRate(Object val) {
-        if (val == null) return "";
+        if (val == null)
+            return "";
         try {
             BigDecimal bd = new BigDecimal(String.valueOf(val).trim()).stripTrailingZeros();
             return bd.toPlainString();
@@ -802,20 +1013,23 @@ public class FacilityLetterService {
     private static String dayWithSuffix(int day) {
         String suffix = (day >= 11 && day <= 13) ? "th"
                 : (day % 10 == 1) ? "st"
-                : (day % 10 == 2) ? "nd"
-                : (day % 10 == 3) ? "rd" : "th";
+                        : (day % 10 == 2) ? "nd"
+                                : (day % 10 == 3) ? "rd" : "th";
         return day + suffix;
     }
 
     private static String padRight13(String s) {
-        if (s == null || s.isEmpty()) return "";
-        if (s.length() >= 13) return s.substring(0, 13);
+        if (s == null || s.isEmpty())
+            return "";
+        if (s.length() >= 13)
+            return s.substring(0, 13);
         return String.format("%-13s", s);
     }
 
     private static String[] splitAddress3(String address) {
-        String[] parts = new String[]{"", "", ""};
-        if (address == null || address.isBlank()) return parts;
+        String[] parts = new String[] { "", "", "" };
+        if (address == null || address.isBlank())
+            return parts;
         String[] raw = address.split(",", 3);
         for (int i = 0; i < Math.min(raw.length, 3); i++) {
             parts[i] = raw[i].trim();

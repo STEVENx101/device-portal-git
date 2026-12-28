@@ -35,6 +35,8 @@ public class FacilityLetterController {
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("templates", facilityLetterService.getLetterTemplates());
         res.put("templatesDir", facilityLetterService.getTemplatesDirectory().toString());
+        res.put("cbsTemplates", facilityLetterService.getCbsPdfTemplates());
+        res.put("cbsTemplatesDir", facilityLetterService.getCbsTemplatesDirectory().toString());
         return ResponseEntity.ok(res);
     }
 

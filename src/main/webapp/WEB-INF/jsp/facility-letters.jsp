@@ -413,7 +413,21 @@
                                 <div class="fl-panel-sub">Select product, letter template, agreement, and print mode</div>
                             </div>
 
-                            <!-- Step 1: Letter Template Dropdown (from device_portal.letter_template) -->
+                            <!-- Lease Document Category Filters (Client Type & Registration Status) -->
+                            <div id="cbsFilterWrap" class="mb-3 d-none">
+                                <div class="row g-2">
+                                    <div class="col-7">
+                                        <div class="fl-step-label mb-1">Client Type</div>
+                                        <select id="selectCbsClientType" class="form-select form-select-sm"></select>
+                                    </div>
+                                    <div class="col-5">
+                                        <div class="fl-step-label mb-1">Vehicle Status</div>
+                                        <select id="selectCbsPack" class="form-select form-select-sm"></select>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Step 1: Letter Template Dropdown -->
                             <div class="mb-3">
                                 <div class="fl-step-label"><span class="fl-step-num">1</span> Select Letter Template</div>
                                 <select id="selectLetter" class="form-select"></select>
@@ -458,18 +472,9 @@
                                 <button type="button" id="previewPdfBtn" class="fl-btn-primary">
                                     Preview PDF
                                 </button>
-                                <div class="row g-2">
-                                    <div class="col-6">
-                                        <button type="button" id="downloadPdfBtn" class="fl-btn-outline w-100">
-                                            Download PDF
-                                        </button>
-                                    </div>
-                                    <div class="col-6">
-                                        <button type="button" id="downloadDocxBtn" class="fl-btn-outline w-100">
-                                            Download DOCX
-                                        </button>
-                                    </div>
-                                </div>
+                                <button type="button" id="downloadPdfBtn" class="fl-btn-outline w-100">
+                                    Download PDF
+                                </button>
                             </div>
                         </div>
                     </div>
@@ -544,6 +549,9 @@
     let currentPreviewBlobUrl = null;
     let productLookup = {};
     let leaseSearchTimer = null;
+    let legacyTemplates = [];
+    let cbsTemplates = [];
+    let activeTemplateSource = 'LEGACY'; // 'CBS' or 'LEGACY'
 
     function showError(msg) {
         $('#flAlertMsg').text(msg);
@@ -555,7 +563,7 @@
     }
 
     function setBusy(busy, label) {
-        $('#previewPdfBtn, #downloadPdfBtn, #downloadDocxBtn').prop('disabled', busy);
+        $('#previewPdfBtn, #downloadPdfBtn').prop('disabled', busy);
         $('#previewPdfBtn').text(busy ? (label || 'Generating...') : 'Preview PDF');
     }
 
@@ -566,20 +574,59 @@
         return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     }
 
+    function populateCbsFilters() {
+        const types = [...new Set(cbsTemplates.map(t => t.client_type))].sort();
+        const ctSel = $('#selectCbsClientType');
+        ctSel.empty();
+        types.forEach(c => ctSel.append($('<option>').val(c).text(c)));
+
+        updateCbsPacks();
+    }
+
+    function updateCbsPacks() {
+        const ct = $('#selectCbsClientType').val();
+        const packs = [...new Set(cbsTemplates.filter(t => t.client_type === ct).map(t => t.product_pack))].sort();
+        const packSel = $('#selectCbsPack');
+        packSel.empty();
+        packs.forEach(p => packSel.append($('<option>').val(p).text(p)));
+        renderLetterChoices();
+    }
+
+    function renderLetterChoices() {
+        let list;
+        if (cbsTemplates.length > 0) {
+            const pack = $('#selectCbsPack').val();
+            const ct = $('#selectCbsClientType').val();
+            list = cbsTemplates
+                .filter(t => (!pack || t.product_pack === pack) && (!ct || t.client_type === ct))
+                .map(t => ({ value: t.file_name, label: t.letter_name }));
+            $('#templateCountBadge').text(cbsTemplates.length + ' Templates Ready');
+        } else {
+            list = legacyTemplates.map(t => ({ value: t.file_name, label: t.letter_name }));
+            $('#templateCountBadge').text(legacyTemplates.length + ' Templates Ready');
+        }
+        letterChoices.clearStore();
+        letterChoices.setChoices(
+            [{ value: '', label: 'Select a letter template...', placeholder: true, selected: true }].concat(list),
+            'value', 'label', true
+        );
+    }
+
     function loadLetterTemplates() {
         fetch(CTX + '/api/facility-letters/templates')
             .then(r => r.json())
             .then(data => {
-                const list = (data.templates || []).map(t => ({
-                    value: t.file_name,
-                    label: t.letter_name
-                }));
-                $('#templateCountBadge').text(list.length + ' Templates Ready');
-                letterChoices.clearStore();
-                letterChoices.setChoices(
-                    [{ value: '', label: 'Select a letter template...', placeholder: true, selected: true }].concat(list),
-                    'value', 'label', true
-                );
+                legacyTemplates = data.templates || [];
+                cbsTemplates = data.cbsTemplates || [];
+                if (cbsTemplates.length > 0) {
+                    activeTemplateSource = 'CBS';
+                    $('#cbsFilterWrap').removeClass('d-none');
+                    populateCbsFilters();
+                } else {
+                    activeTemplateSource = 'LEGACY';
+                    $('#cbsFilterWrap').addClass('d-none');
+                    renderLetterChoices();
+                }
             })
             .catch(err => showError('Unable to load letter templates: ' + err.message));
     }
@@ -668,6 +715,7 @@
                 const html = rows.map(r => {
                     const pdfUrl = CTX + '/api/facility-letters/logs/' + r.id + '/reprint?format=PDF&inline=false';
                     const docxUrl = CTX + '/api/facility-letters/logs/' + r.id + '/reprint?format=DOCX&inline=false';
+                    const isCbsLog = String(r.letter_file_name || '').startsWith('cbs::');
                     const reprints = Number(r.reprint_count || 0);
                     return '<tr>' +
                         '<td class="text-nowrap text-muted">' + escapeHtml(r.generated_at) + '</td>' +
@@ -694,7 +742,7 @@
                             '<div class="d-inline-flex gap-1">' +
                                 '<button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size:0.72rem;" onclick="previewReprint(' + r.id + ')" title="Preview Reprint">View</button>' +
                                 '<a href="' + pdfUrl + '" class="btn btn-sm btn-outline-danger py-0 px-2" style="font-size:0.72rem;" title="Reprint PDF">PDF</a>' +
-                                '<a href="' + docxUrl + '" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:0.72rem;" title="Reprint DOCX">DOCX</a>' +
+                                (isCbsLog ? '' : '<a href="' + docxUrl + '" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:0.72rem;" title="Reprint DOCX">DOCX</a>') +
                             '</div>' +
                         '</td>' +
                     '</tr>';
@@ -838,10 +886,13 @@
         $('#tabPreviewBtn').on('click', () => switchTab('preview'));
         $('#tabHistoryBtn').on('click', () => switchTab('history'));
 
+        // Lease Document filters (Client Type -> Vehicle Status -> Letter Template)
+        $('#selectCbsClientType').on('change', updateCbsPacks);
+        $('#selectCbsPack').on('change', renderLetterChoices);
+
         // Actions
         $('#previewPdfBtn').on('click', () => requestDocument('PDF', true));
         $('#downloadPdfBtn').on('click', () => requestDocument('PDF', false));
-        $('#downloadDocxBtn').on('click', () => requestDocument('DOCX', false));
 
         // Initial load
         loadLetterTemplates();
