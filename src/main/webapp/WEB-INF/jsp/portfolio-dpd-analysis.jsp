@@ -26,17 +26,27 @@
             border-radius: 14px;
             box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
         }
-        .pda-header-bar {
-            background: linear-gradient(135deg, #0f172a 0%, #1e293b 60%, #334155 100%);
-            border-radius: 14px;
-            padding: 1.1rem 1.4rem;
-            color: #ffffff;
+        .pda-btn-primary {
+            background: linear-gradient(135deg, #6366f1 0%, #a855f7 100%) !important;
+            border: none !important;
+            color: #ffffff !important;
+            box-shadow: 0 4px 12px rgba(99, 102, 241, 0.22) !important;
+        }
+        .pda-btn-primary:hover {
+            background: linear-gradient(135deg, #4f46e5 0%, #9333ea 100%) !important;
+            color: #ffffff !important;
+        }
+        .pda-btn-success {
+            background: linear-gradient(135deg, #10b981 0%, #059669 100%) !important;
+            border: none !important;
+            color: #ffffff !important;
+            box-shadow: 0 4px 12px rgba(16, 185, 129, 0.2) !important;
         }
         .pda-pill-group {
             display: inline-flex;
             background: #f1f5f9;
             border: 1px solid #e2e8f0;
-            border-radius: 10px;
+            border-radius: 9px;
             padding: 3px;
             gap: 2px;
         }
@@ -44,22 +54,18 @@
             border: none;
             background: transparent;
             color: #475569;
-            font-size: 0.78rem;
+            font-size: 0.74rem;
             font-weight: 600;
-            padding: 0.36rem 0.75rem;
+            padding: 0.3rem 0.65rem;
             border-radius: 7px;
             cursor: pointer;
             transition: all 0.15s ease;
             white-space: nowrap;
         }
         .pda-pill.active {
-            background: #2563eb;
+            background: linear-gradient(135deg, #6366f1 0%, #a855f7 100%);
             color: #ffffff;
-            box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
-        }
-        .pda-pill.device-pill.active {
-            background: #0d9488;
-            box-shadow: 0 2px 6px rgba(13, 148, 136, 0.25);
+            box-shadow: 0 2px 6px rgba(99, 102, 241, 0.28);
         }
         .pda-kpi {
             background: #ffffff;
@@ -84,96 +90,92 @@
         .pda-delta-down { color: #dc2626; font-weight: 600; }
         .pda-delta-flat { color: #64748b; font-weight: 600; }
 
-        /* Report Sheet Styling (matching executive print layout) */
+        /* Compact 1-screen Report Sheet */
         .pda-report-sheet {
             background: #ffffff;
             border: 1px solid #e2e8f0;
             border-radius: 14px;
-            padding: 1.4rem 1.4rem 1.2rem;
+            padding: 0.85rem 0.9rem;
             box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
-        }
-        .pda-sheet-title {
-            text-align: center;
-            margin-bottom: 0.85rem;
-        }
-        .pda-sheet-title h5 {
-            font-weight: 800;
-            color: #0f172a;
-            margin-bottom: 0.15rem;
-        }
-        .pda-sheet-title .sub1 {
-            font-size: 0.95rem;
-            font-weight: 600;
-            color: #334155;
-        }
-        .pda-sheet-title .sub2 {
-            font-size: 0.82rem;
-            color: #64748b;
         }
         .pda-table {
             width: 100%;
+            table-layout: fixed;
             border-collapse: collapse;
-            font-size: 0.78rem;
         }
         .pda-table thead th {
             background: #f8fafc;
-            color: #1e293b;
+            color: #334155;
             font-weight: 700;
+            font-size: 0.67rem;
+            line-height: 1.15;
             text-align: right;
-            padding: 0.55rem 0.5rem;
+            padding: 0.45rem 0.28rem;
             border: 1px solid #cbd5e1;
-            white-space: nowrap;
+            white-space: normal;
+            word-break: break-word;
+            vertical-align: middle;
         }
         .pda-table thead th:first-child {
             text-align: left;
-            min-width: 170px;
+            width: 13.5%;
+            padding-left: 0.45rem;
+        }
+        .pda-table thead th:nth-child(12) {
+            width: 5.2%;
         }
         .pda-table tbody td {
-            padding: 0.48rem 0.5rem;
+            padding: 0.38rem 0.26rem;
             border: 1px solid #e2e8f0;
             text-align: right;
             font-family: 'JetBrains Mono', monospace !important;
-            font-size: 0.75rem;
+            font-variant-numeric: tabular-nums;
+            font-size: 0.66rem;
             color: #0f172a;
             white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
         .pda-table tbody td:first-child {
             text-align: left;
             font-family: 'Inter', sans-serif !important;
+            font-size: 0.72rem;
             font-weight: 600;
+            padding-left: 0.45rem;
+            white-space: normal;
+            line-height: 1.2;
         }
         .pda-row-prev td {
             background: #f8fafc;
             color: #64748b !important;
-            font-size: 0.71rem !important;
-            padding-top: 0.32rem !important;
-            padding-bottom: 0.32rem !important;
+            font-size: 0.62rem !important;
+            padding-top: 0.24rem !important;
+            padding-bottom: 0.24rem !important;
         }
         .pda-row-diff td {
             background: #fffbeb;
-            font-size: 0.71rem !important;
+            font-size: 0.62rem !important;
             font-weight: 600;
-            padding-top: 0.32rem !important;
-            padding-bottom: 0.32rem !important;
+            padding-top: 0.24rem !important;
+            padding-bottom: 0.24rem !important;
         }
         .pda-row-subtotal td {
-            background: #0f172a !important;
+            background: linear-gradient(135deg, #312e81 0%, #4f46e5 100%) !important;
             color: #ffffff !important;
             font-weight: 700;
-            border-color: #1e293b !important;
+            border-color: #4338ca !important;
         }
         .pda-row-subtotal-prev td {
-            background: #1e293b !important;
-            color: #cbd5e1 !important;
-            font-size: 0.72rem !important;
-            border-color: #334155 !important;
+            background: #eef2ff !important;
+            color: #3730a3 !important;
+            font-size: 0.63rem !important;
+            border-color: #c7d2fe !important;
         }
         .pda-row-subtotal-diff td {
-            background: #334155 !important;
-            color: #fde68a !important;
-            font-size: 0.72rem !important;
+            background: #fefce8 !important;
+            font-size: 0.63rem !important;
             font-weight: 700;
-            border-color: #475569 !important;
+            border-color: #fde68a !important;
         }
         .pda-row-pct td {
             background: #f1f5f9;
@@ -222,32 +224,34 @@
         <div class="content">
             <%@include file="../jspf/topbar.jspf" %>
 
-            <!-- Header -->
-            <div class="pda-header-bar d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3 mt-2 no-print">
-                <div>
-                    <h4 class="mb-0 text-white fw-bold" style="font-size: 1.15rem;">Portfolio DPD Analysis</h4>
-                    <div style="font-size: 0.78rem; color: #cbd5e1;">Product-wise DPD bucket exposure, Legal, NPL% &amp; Monthly Collection with Previous Day / Month comparison</div>
+            <!-- Combined Header & Filter Card -->
+            <div class="pda-card p-3 mb-3 mt-2 no-print">
+                <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 pb-2 mb-2 border-bottom">
+                    <div class="d-flex align-items-center gap-2">
+                        <span class="d-inline-flex align-items-center justify-content-center rounded-3 text-white"
+                              style="width: 32px; height: 32px; background: linear-gradient(135deg, #6366f1 0%, #a855f7 100%);">
+                            <span class="fas fa-layer-group" style="font-size: 0.85rem;"></span>
+                        </span>
+                        <h5 class="mb-0 fw-bold" style="color: #0f172a; font-size: 1.05rem;">Portfolio DPD Analysis</h5>
+                    </div>
+                    <div class="d-flex align-items-center gap-2">
+                        <button type="button" id="btnExportExcel" class="btn btn-sm pda-btn-success fw-semibold px-3">
+                            <span class="fas fa-file-excel me-1"></span> Export Excel
+                        </button>
+                        <button type="button" onclick="window.print()" class="btn btn-sm btn-outline-secondary fw-semibold px-3">
+                            <span class="fas fa-print me-1"></span> Print
+                        </button>
+                    </div>
                 </div>
-                <div class="d-flex align-items-center gap-2">
-                    <button type="button" id="btnExportExcel" class="btn btn-sm btn-success fw-semibold px-3">
-                        <span class="fas fa-file-excel me-1"></span> Export Excel
-                    </button>
-                    <button type="button" onclick="window.print()" class="btn btn-sm btn-outline-light fw-semibold px-3">
-                        <span class="fas fa-print me-1"></span> Print
-                    </button>
-                </div>
-            </div>
 
-            <!-- Filter Bar -->
-            <div class="pda-card p-3 mb-3 no-print">
                 <div class="d-flex flex-wrap align-items-end gap-3">
                     <div>
-                        <label class="form-label mb-1 fw-bold text-uppercase" style="font-size: 0.68rem; color: #64748b;">As-At Date</label>
-                        <select id="selectAsAtDate" class="form-select form-select-sm" style="min-width: 150px; border-radius: 9px;"></select>
+                        <label class="form-label mb-1 fw-bold text-uppercase" style="font-size: 0.66rem; color: #64748b;">As-At Date</label>
+                        <select id="selectAsAtDate" class="form-select form-select-sm" style="min-width: 140px; border-radius: 9px;"></select>
                     </div>
 
                     <div>
-                        <label class="form-label mb-1 fw-bold text-uppercase d-block" style="font-size: 0.68rem; color: #64748b;">Compare With</label>
+                        <label class="form-label mb-1 fw-bold text-uppercase d-block" style="font-size: 0.66rem; color: #64748b;">Compare With</label>
                         <div class="pda-pill-group" id="compareGroup">
                             <button type="button" class="pda-pill active" data-compare="NONE">None</button>
                             <button type="button" class="pda-pill" data-compare="PREV_DAY">Previous Day</button>
@@ -255,13 +259,13 @@
                         </div>
                     </div>
 
-                    <div class="flex-grow-1" style="min-width: 260px; max-width: 460px;">
-                        <label class="form-label mb-1 fw-bold text-uppercase" style="font-size: 0.68rem; color: #64748b;">Device Finance Products (Optional)</label>
+                    <div class="flex-grow-1" style="min-width: 240px; max-width: 440px;">
+                        <label class="form-label mb-1 fw-bold text-uppercase" style="font-size: 0.66rem; color: #64748b;">Device Finance Products (Optional)</label>
                         <select id="selectProducts" multiple></select>
                     </div>
 
                     <div>
-                        <button type="button" id="btnRefresh" class="btn btn-sm btn-primary fw-semibold px-3" style="height: 36px; border-radius: 9px;">
+                        <button type="button" id="btnRefresh" class="btn btn-sm pda-btn-primary fw-semibold px-3" style="height: 36px; border-radius: 9px;">
                             <span class="fas fa-sync-alt me-1"></span> Apply
                         </button>
                     </div>
@@ -298,21 +302,15 @@
 
             <!-- Report Sheet -->
             <div class="pda-report-sheet">
-                <div class="pda-sheet-title">
-                    <h5>Fintrex Finance PLC</h5>
-                    <div class="sub1">Portfolio DPD Analysis</div>
-                    <div class="sub2" id="sheetScopeSub">Device Finance Products</div>
-                </div>
-
-                <div class="d-flex flex-wrap justify-content-between align-items-center mb-2" style="font-size: 0.8rem; color: #334155;">
+                <div class="d-flex flex-wrap justify-content-between align-items-center mb-2" style="font-size: 0.76rem; color: #334155;">
                     <div>
                         <strong>As at <span id="sheetAsAtDate">-</span></strong>
-                        <span id="sheetCompareBadge" class="badge bg-soft-primary text-primary ms-2 d-none"></span>
+                        <span id="sheetCompareBadge" class="badge ms-2 d-none" style="background: #eef2ff; color: #4f46e5;"></span>
                     </div>
                     <div>Report Generated by - <strong id="sheetGenBy">-</strong></div>
                 </div>
 
-                <div class="table-responsive">
+                <div>
                     <table class="pda-table">
                         <thead>
                             <tr>
@@ -324,7 +322,7 @@
                                 <th>91-120</th>
                                 <th>121-150</th>
                                 <th>151-180</th>
-                                <th>181&amp;Above</th>
+                                <th>181 &amp;<br>Above</th>
                                 <th>LEGAL</th>
                                 <th>Total</th>
                                 <th>NPL%</th>
@@ -494,9 +492,6 @@
             .then(data => {
                 $('#sheetAsAtDate').text(data.asAtDate || '-');
                 $('#sheetGenBy').text(data.generatedBy || '-');
-
-                const selNames = productChoices ? productChoices.getValue().map(x => x.label) : [];
-                $('#sheetScopeSub').text(selNames.length ? selNames.join(', ') : 'All Device Finance Products');
 
                 if (data.compareDate) {
                     const modeLbl = data.compareMode === 'PREV_MONTH' ? 'Prev Month' : 'Prev Day';
