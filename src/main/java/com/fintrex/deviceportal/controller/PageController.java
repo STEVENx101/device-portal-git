@@ -59,6 +59,11 @@ public class PageController {
         return "portfolio-report";
     }
 
+    @GetMapping("/portfolio-dpd-analysis")
+    public String portfolioDpdAnalysis() {
+        return "portfolio-dpd-analysis";
+    }
+
     @GetMapping("/client")
     public String clientReport() {
         return "client-report";

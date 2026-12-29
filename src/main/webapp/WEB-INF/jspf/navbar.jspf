@@ -29,6 +29,7 @@
     boolean hasLowBalanceReport = false;
     boolean hasMultiplePaymentsReport = false;
     boolean hasDpdBucketReport = false;
+    boolean hasPortfolioDpdAnalysis = false;
     boolean hasVendorPaymentsReport = false;
     boolean hasVendorPaymentsExceptionReport = false;
     boolean hasLoanDebitsExceptionReport = false;
@@ -67,6 +68,7 @@
             if (s.getPath().equalsIgnoreCase("/low-balance-report")) hasLowBalanceReport = true;
             if (s.getPath().equalsIgnoreCase("/multiple-payments-report")) hasMultiplePaymentsReport = true;
             if (s.getPath().equalsIgnoreCase("/dpd-bucket-report")) hasDpdBucketReport = true;
+            if (s.getPath().equalsIgnoreCase("/portfolio-dpd-analysis")) hasPortfolioDpdAnalysis = true;
             if (s.getPath().equalsIgnoreCase("/vendor-payments")) hasVendorPaymentsReport = true;
             if (s.getPath().equalsIgnoreCase("/vendor-payments-exception")) hasVendorPaymentsExceptionReport = true;
             if (s.getPath().equalsIgnoreCase("/loan-debits-exception")) hasLoanDebitsExceptionReport = true;
@@ -1313,7 +1315,7 @@ html.dark .dataTables_wrapper .dataTables_processing::after {
                 </a>
             <% } %>
             
-            <% if (hasPortfolio || hasDisbursementReport || hasClientReport || hasTransactionReport || hasAgreementReport || hasReportLogs || hasArrearsReport || hasNpaReport || hasNearingNpaReport || hasDuplicateLoansReport || hasUnlockArrearsReport || hasLockNoArrearsReport || hasOneRentalReport || hasSettledReport || hasMaturedLowBalanceReport || hasEarlySettledReport || hasLowBalanceReport || hasMultiplePaymentsReport || hasDpdBucketReport || hasVendorPaymentsReport || hasVendorPaymentsExceptionReport || hasLoanDebitsExceptionReport || hasGlReconciliation || hasUserManagement || hasAccessLogs || hasPermissionLogs) { %>
+            <% if (hasPortfolio || hasDisbursementReport || hasClientReport || hasTransactionReport || hasAgreementReport || hasReportLogs || hasArrearsReport || hasNpaReport || hasNearingNpaReport || hasDuplicateLoansReport || hasUnlockArrearsReport || hasLockNoArrearsReport || hasOneRentalReport || hasSettledReport || hasMaturedLowBalanceReport || hasEarlySettledReport || hasLowBalanceReport || hasMultiplePaymentsReport || hasDpdBucketReport || hasPortfolioDpdAnalysis || hasVendorPaymentsReport || hasVendorPaymentsExceptionReport || hasLoanDebitsExceptionReport || hasGlReconciliation || hasUserManagement || hasAccessLogs || hasPermissionLogs) { %>
                 <div class="nav-item-dropdown-custom" id="nav-reports-group">
                     <a class="nav-item-link dropdown-trigger" href="javascript:void(0)" id="nav-reports-trigger">
                         <span class="fas fa-file-invoice-dollar"></span>
@@ -1385,6 +1387,11 @@ html.dark .dataTables_wrapper .dataTables_processing::after {
                                 <% if (hasDpdBucketReport) { %>
                                 <a href="<%= request.getContextPath() %>/dpd-bucket-report" class="dropdown-item-custom" id="nav-report-dpd-bucket">
                                     DPD Bucket Report
+                                </a>
+                                <% } %>
+                                <% if (hasPortfolioDpdAnalysis) { %>
+                                <a href="<%= request.getContextPath() %>/portfolio-dpd-analysis" class="dropdown-item-custom" id="nav-report-portfolio-dpd">
+                                    Portfolio DPD Analysis
                                 </a>
                                 <% } %>
                             </div>
