@@ -29,6 +29,11 @@ public class PortfolioDpdAnalysisService {
             "legal_amt", "writeoff_amt", "total_amt", "npl_pct", "collection_amt"
     );
 
+    private static final long METADATA_CACHE_TTL_MS = 5 * 60_000L; // 5 minutes
+    private final Object metadataCacheLock = new Object();
+    private volatile Map<String, Object> metadataCache;
+    private volatile long metadataCachedAt = 0L;
+
     private final JdbcTemplate jdbc;
     private final NamedParameterJdbcTemplate namedJdbc;
 
@@ -63,32 +68,55 @@ public class PortfolioDpdAnalysisService {
     }
 
     public Map<String, Object> getMetadata() {
-        List<String> dates = jdbc.queryForList("""
-                SELECT DISTINCT DATE_FORMAT(portfolio_date, '%Y-%m-%d') AS dt
-                FROM cbs.portfolio
-                WHERE portfolio_date IS NOT NULL
-                ORDER BY portfolio_date DESC
-                LIMIT 120
-                """, String.class);
+        long now = System.currentTimeMillis();
+        Map<String, Object> cached = metadataCache;
+        if (cached != null && (now - metadataCachedAt) < METADATA_CACHE_TTL_MS) {
+            return cached;
+        }
 
-        List<Map<String, Object>> products = jdbc.queryForList("""
-                SELECT product_name,
-                       product_code,
-                       CAST(code_val AS CHAR) AS code_val,
-                       COALESCE(is_lending, 0) AS is_lending,
-                       COALESCE(is_device, 0) AS is_device,
-                       COALESCE(display_order, 9999) AS display_order
-                FROM cbs.product
-                WHERE COALESCE(is_active, 1) = 1
-                  AND COALESCE(is_device, 0) = 1
-                ORDER BY COALESCE(display_order, 9999) ASC, product_name ASC
-                """);
+        synchronized (metadataCacheLock) {
+            now = System.currentTimeMillis();
+            if (metadataCache != null && (now - metadataCachedAt) < METADATA_CACHE_TTL_MS) {
+                return metadataCache;
+            }
 
-        Map<String, Object> meta = new LinkedHashMap<>();
-        meta.put("dates", dates);
-        meta.put("latestDate", dates.isEmpty() ? null : dates.get(0));
-        meta.put("products", products);
-        return meta;
+            // Use GROUP BY on raw portfolio_date (no DATE_FORMAT in SQL) so MySQL can use a Loose Index Scan
+            List<java.sql.Date> rawDates = jdbc.queryForList("""
+                    SELECT portfolio_date
+                    FROM cbs.portfolio
+                    WHERE portfolio_date IS NOT NULL
+                    GROUP BY portfolio_date
+                    ORDER BY portfolio_date DESC
+                    LIMIT 120
+                    """, java.sql.Date.class);
+
+            List<String> dates = new ArrayList<>(rawDates.size());
+            for (java.sql.Date d : rawDates) {
+                if (d != null) dates.add(d.toLocalDate().toString());
+            }
+
+            List<Map<String, Object>> products = jdbc.queryForList("""
+                    SELECT product_name,
+                           product_code,
+                           CAST(code_val AS CHAR) AS code_val,
+                           COALESCE(is_lending, 0) AS is_lending,
+                           COALESCE(is_device, 0) AS is_device,
+                           COALESCE(display_order, 9999) AS display_order
+                    FROM cbs.product
+                    WHERE COALESCE(is_active, 1) = 1
+                      AND COALESCE(is_device, 0) = 1
+                    ORDER BY COALESCE(display_order, 9999) ASC, product_name ASC
+                    """);
+
+            Map<String, Object> meta = new LinkedHashMap<>();
+            meta.put("dates", dates);
+            meta.put("latestDate", dates.isEmpty() ? null : dates.get(0));
+            meta.put("products", products);
+
+            metadataCache = Collections.unmodifiableMap(meta);
+            metadataCachedAt = System.currentTimeMillis();
+            return metadataCache;
+        }
     }
 
     public Map<String, Object> getAnalysis(
@@ -111,7 +139,15 @@ public class PortfolioDpdAnalysisService {
         String normalizedCompare = compareMode != null ? compareMode.trim().toUpperCase(Locale.ROOT) : "NONE";
         String compareDate = resolveCompareDate(resolvedDate, normalizedCompare);
 
-        List<Map<String, Object>> currentRows = fetchSnapshot(resolvedDate, scope, productCodes);
+        // Single-pass query for both current & comparison dates (no CAST on l.product, no cbs.product join)
+        List<String> datesToFetch = new ArrayList<>();
+        datesToFetch.add(resolvedDate);
+        if (compareDate != null && !compareDate.equals(resolvedDate)) {
+            datesToFetch.add(compareDate);
+        }
+        Map<String, List<Map<String, Object>>> snapshotsByDate = fetchSnapshotsSinglePass(datesToFetch, productCodes);
+
+        List<Map<String, Object>> currentRows = new ArrayList<>(snapshotsByDate.getOrDefault(resolvedDate, List.of()));
         Map<String, Object> currentTotals = computeTotals(currentRows);
         Map<String, BigDecimal> currentPctRow = computeBucketPercentages(currentTotals);
 
@@ -120,7 +156,7 @@ public class PortfolioDpdAnalysisService {
         Map<String, Object> diffTotals = null;
 
         if (compareDate != null) {
-            List<Map<String, Object>> prevRows = fetchSnapshot(compareDate, scope, productCodes);
+            List<Map<String, Object>> prevRows = snapshotsByDate.getOrDefault(compareDate, List.of());
             for (Map<String, Object> pr : prevRows) {
                 prevByProduct.put(String.valueOf(pr.get("product_code")), pr);
             }
@@ -182,13 +218,48 @@ public class PortfolioDpdAnalysisService {
         return null;
     }
 
-    private List<Map<String, Object>> fetchSnapshot(String portfolioDate, String scope, List<String> productCodes) {
-        StringBuilder sql = new StringBuilder("""
+    @SuppressWarnings("unchecked")
+    private Map<String, List<Map<String, Object>>> fetchSnapshotsSinglePass(List<String> portfolioDates, List<String> productCodes) {
+        Map<String, Object> meta = getMetadata();
+        List<Map<String, Object>> deviceProducts = (List<Map<String, Object>>) meta.getOrDefault("products", List.of());
+
+        Set<String> requestedCodes = new HashSet<>();
+        if (productCodes != null) {
+            for (String pc : productCodes) {
+                if (pc != null && !pc.isBlank()) requestedCodes.add(pc.trim().toUpperCase(Locale.ROOT));
+            }
+        }
+
+        // Map normalized numeric code_val -> product metadata, and collect exact l.product IN (...) strings
+        Map<String, Map<String, Object>> productByNormVal = new LinkedHashMap<>();
+        Set<String> sqlProductVals = new LinkedHashSet<>();
+        for (Map<String, Object> p : deviceProducts) {
+            String pCode = String.valueOf(p.get("product_code")).trim();
+            if (!requestedCodes.isEmpty() && !requestedCodes.contains(pCode.toUpperCase(Locale.ROOT))) {
+                continue;
+            }
+            String rawCodeVal = p.get("code_val") != null ? String.valueOf(p.get("code_val")).trim() : "";
+            if (rawCodeVal.isEmpty()) continue;
+
+            String normKey = normalizeCodeVal(rawCodeVal);
+            productByNormVal.put(normKey, p);
+            sqlProductVals.add(rawCodeVal);
+            sqlProductVals.add(normKey);
+            try {
+                int num = Integer.parseInt(normKey);
+                sqlProductVals.add(String.format("%03d", num));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+
+        if (sqlProductVals.isEmpty() || portfolioDates.isEmpty()) {
+            return Collections.emptyMap();
+        }
+
+        String sql = """
                 SELECT
-                    COALESCE(pr.product_code, CAST(l.product AS CHAR)) AS product_code,
-                    COALESCE(pr.product_name, CONCAT('Product ', l.product)) AS product_name,
-                    COALESCE(pr.is_device, 0) AS is_device,
-                    COALESCE(pr.display_order, 9999) AS display_order,
+                    p.portfolio_date AS p_date,
+                    l.product AS product_val,
                     COALESCE(SUM(CASE WHEN COALESCE(p.loan_status, '') NOT IN ('L', 'W') AND COALESCE(p.dpd, 0) <= 0 THEN COALESCE(p.exposure, 0) ELSE 0 END), 0) AS dpd_0,
                     COALESCE(SUM(CASE WHEN COALESCE(p.loan_status, '') NOT IN ('L', 'W') AND p.dpd BETWEEN 1 AND 30 THEN COALESCE(p.exposure, 0) ELSE 0 END), 0) AS dpd_1_30,
                     COALESCE(SUM(CASE WHEN COALESCE(p.loan_status, '') NOT IN ('L', 'W') AND p.dpd BETWEEN 31 AND 60 THEN COALESCE(p.exposure, 0) ELSE 0 END), 0) AS dpd_31_60,
@@ -199,80 +270,105 @@ public class PortfolioDpdAnalysisService {
                     COALESCE(SUM(CASE WHEN COALESCE(p.loan_status, '') NOT IN ('L', 'W') AND p.dpd >= 181 THEN COALESCE(p.exposure, 0) ELSE 0 END), 0) AS dpd_181_above,
                     COALESCE(SUM(CASE WHEN p.loan_status = 'L' THEN COALESCE(p.exposure, 0) ELSE 0 END), 0) AS legal_amt,
                     COALESCE(SUM(CASE WHEN p.loan_status = 'W' THEN COALESCE(p.exposure, 0) ELSE 0 END), 0) AS writeoff_amt,
-                    COALESCE(SUM(COALESCE(p.exposure, 0)), 0) AS total_amt,
                     COALESCE(SUM(CASE WHEN p.performing_status = 'Non-Performing' THEN COALESCE(p.exposure, 0) ELSE 0 END), 0) AS npl_amt,
                     COALESCE(SUM(COALESCE(p.current_month_collection, 0)), 0) AS collection_amt
                 FROM cbs.portfolio p
-                JOIN cbs.loan l
+                INNER JOIN cbs.loan l
                     ON p.account_no = l.account_no
                     AND p.series = l.account_series
-                LEFT JOIN cbs.product pr
-                    ON CAST(l.product AS UNSIGNED) = pr.code_val
-                WHERE p.portfolio_date = :pDate
-                  AND COALESCE(pr.is_device, 0) = 1
-                """);
+                WHERE p.portfolio_date IN (:pDates)
+                  AND l.product IN (:productVals)
+                GROUP BY p.portfolio_date, l.product
+                """;
 
-        MapSqlParameterSource params = new MapSqlParameterSource().addValue("pDate", portfolioDate);
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("pDates", portfolioDates)
+                .addValue("productVals", sqlProductVals);
 
-        if (productCodes != null && !productCodes.isEmpty()) {
-            List<String> cleaned = productCodes.stream()
-                    .filter(Objects::nonNull)
-                    .map(String::trim)
-                    .filter(s -> !s.isEmpty())
-                    .toList();
-            if (!cleaned.isEmpty()) {
-                sql.append(" AND pr.product_code IN (:productCodes) ");
-                params.addValue("productCodes", cleaned);
+        List<Map<String, Object>> raw = namedJdbc.queryForList(sql, params);
+
+        // Merge by (date, normalized product_code) in case both '5' and '005' exist in cbs.loan
+        Map<String, Map<String, Map<String, Object>>> merged = new LinkedHashMap<>();
+        for (Map<String, Object> r : raw) {
+            Object dtObj = r.get("p_date");
+            String dtStr = (dtObj instanceof java.sql.Date sd)
+                    ? sd.toLocalDate().toString()
+                    : String.valueOf(dtObj).substring(0, 10);
+            String prodVal = r.get("product_val") != null ? String.valueOf(r.get("product_val")).trim() : "";
+            String normKey = normalizeCodeVal(prodVal);
+            Map<String, Object> prodMeta = productByNormVal.get(normKey);
+
+            String productCode = prodMeta != null ? String.valueOf(prodMeta.get("product_code")) : prodVal;
+            String productName = prodMeta != null ? String.valueOf(prodMeta.get("product_name")) : ("Product " + prodVal);
+            int displayOrder = prodMeta != null && prodMeta.get("display_order") instanceof Number n ? n.intValue() : 9999;
+
+            Map<String, Map<String, Object>> byCode = merged.computeIfAbsent(dtStr, k -> new LinkedHashMap<>());
+            Map<String, Object> acc = byCode.computeIfAbsent(productCode, k -> {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("product_code", productCode);
+                m.put("product_name", productName);
+                m.put("is_device", 1);
+                m.put("display_order", displayOrder);
+                m.put("dpd_0", BigDecimal.ZERO);
+                m.put("dpd_1_30", BigDecimal.ZERO);
+                m.put("dpd_31_60", BigDecimal.ZERO);
+                m.put("dpd_61_90", BigDecimal.ZERO);
+                m.put("dpd_91_120", BigDecimal.ZERO);
+                m.put("dpd_121_150", BigDecimal.ZERO);
+                m.put("dpd_151_180", BigDecimal.ZERO);
+                m.put("dpd_181_above", BigDecimal.ZERO);
+                m.put("legal_amt", BigDecimal.ZERO);
+                m.put("writeoff_amt", BigDecimal.ZERO);
+                m.put("npl_amt", BigDecimal.ZERO);
+                m.put("collection_amt", BigDecimal.ZERO);
+                return m;
+            });
+
+            for (String col : List.of("dpd_0", "dpd_1_30", "dpd_31_60", "dpd_61_90",
+                    "dpd_91_120", "dpd_121_150", "dpd_151_180", "dpd_181_above",
+                    "legal_amt", "writeoff_amt", "npl_amt", "collection_amt")) {
+                acc.put(col, bd(acc.get(col)).add(bd(r.get(col))));
             }
         }
 
-        sql.append("""
-                GROUP BY product_code, product_name, is_device, display_order
-                ORDER BY display_order ASC, product_name ASC
-                """);
-
-        List<Map<String, Object>> raw = namedJdbc.queryForList(sql.toString(), params);
-        List<Map<String, Object>> rows = new ArrayList<>(raw.size());
-        for (Map<String, Object> r : raw) {
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("product_code", r.get("product_code"));
-            row.put("product_name", r.get("product_name"));
-            row.put("is_device", r.get("is_device"));
-
-            BigDecimal d0 = bd(r.get("dpd_0"));
-            BigDecimal d30 = bd(r.get("dpd_1_30"));
-            BigDecimal d60 = bd(r.get("dpd_31_60"));
-            BigDecimal d90 = bd(r.get("dpd_61_90"));
-            BigDecimal d120 = bd(r.get("dpd_91_120"));
-            BigDecimal d150 = bd(r.get("dpd_121_150"));
-            BigDecimal d180 = bd(r.get("dpd_151_180"));
-            BigDecimal d181 = bd(r.get("dpd_181_above"));
-            BigDecimal legal = bd(r.get("legal_amt"));
-            BigDecimal writeoff = bd(r.get("writeoff_amt"));
-            BigDecimal total = d0.add(d30).add(d60).add(d90).add(d120).add(d150).add(d180).add(d181).add(legal).add(writeoff);
-            BigDecimal nplAmt = bd(r.get("npl_amt"));
-            BigDecimal nplPct = total.compareTo(BigDecimal.ZERO) > 0
-                    ? nplAmt.multiply(BigDecimal.valueOf(100)).divide(total, 2, RoundingMode.HALF_UP)
-                    : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
-            BigDecimal collection = bd(r.get("collection_amt"));
-
-            row.put("dpd_0", d0);
-            row.put("dpd_1_30", d30);
-            row.put("dpd_31_60", d60);
-            row.put("dpd_61_90", d90);
-            row.put("dpd_91_120", d120);
-            row.put("dpd_121_150", d150);
-            row.put("dpd_151_180", d180);
-            row.put("dpd_181_above", d181);
-            row.put("legal_amt", legal);
-            row.put("writeoff_amt", writeoff);
-            row.put("total_amt", total);
-            row.put("npl_amt", nplAmt);
-            row.put("npl_pct", nplPct);
-            row.put("collection_amt", collection);
-            rows.add(row);
+        Map<String, List<Map<String, Object>>> result = new LinkedHashMap<>();
+        for (Map.Entry<String, Map<String, Map<String, Object>>> entry : merged.entrySet()) {
+            List<Map<String, Object>> rows = new ArrayList<>();
+            for (Map<String, Object> acc : entry.getValue().values()) {
+                BigDecimal total = bd(acc.get("dpd_0"))
+                        .add(bd(acc.get("dpd_1_30")))
+                        .add(bd(acc.get("dpd_31_60")))
+                        .add(bd(acc.get("dpd_61_90")))
+                        .add(bd(acc.get("dpd_91_120")))
+                        .add(bd(acc.get("dpd_121_150")))
+                        .add(bd(acc.get("dpd_151_180")))
+                        .add(bd(acc.get("dpd_181_above")))
+                        .add(bd(acc.get("legal_amt")))
+                        .add(bd(acc.get("writeoff_amt")));
+                BigDecimal nplAmt = bd(acc.get("npl_amt"));
+                BigDecimal nplPct = total.compareTo(BigDecimal.ZERO) > 0
+                        ? nplAmt.multiply(BigDecimal.valueOf(100)).divide(total, 2, RoundingMode.HALF_UP)
+                        : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+                acc.put("total_amt", total);
+                acc.put("npl_pct", nplPct);
+                rows.add(acc);
+            }
+            rows.sort(Comparator
+                    .comparingInt((Map<String, Object> m) -> m.get("display_order") instanceof Number n ? n.intValue() : 9999)
+                    .thenComparing(m -> String.valueOf(m.get("product_name")), String.CASE_INSENSITIVE_ORDER));
+            result.put(entry.getKey(), rows);
         }
-        return rows;
+        return result;
+    }
+
+    private static String normalizeCodeVal(String raw) {
+        if (raw == null) return "";
+        String t = raw.trim();
+        try {
+            return String.valueOf(Integer.parseInt(t));
+        } catch (NumberFormatException e) {
+            return t;
+        }
     }
 
     private Map<String, Object> computeTotals(List<Map<String, Object>> rows) {
