@@ -26,7 +26,7 @@ public class PortfolioDpdAnalysisService {
     private static final List<String> BUCKET_KEYS = List.of(
             "dpd_0", "dpd_1_30", "dpd_31_60", "dpd_61_90",
             "dpd_91_120", "dpd_121_150", "dpd_151_180", "dpd_181_above",
-            "legal_amt", "total_amt", "npl_pct", "collection_amt"
+            "legal_amt", "writeoff_amt", "total_amt", "npl_pct", "collection_amt"
     );
 
     private final JdbcTemplate jdbc;
@@ -198,9 +198,10 @@ public class PortfolioDpdAnalysisService {
                     COALESCE(SUM(CASE WHEN COALESCE(p.loan_status, '') NOT IN ('L', 'W') AND p.dpd BETWEEN 151 AND 180 THEN COALESCE(p.exposure, 0) ELSE 0 END), 0) AS dpd_151_180,
                     COALESCE(SUM(CASE WHEN COALESCE(p.loan_status, '') NOT IN ('L', 'W') AND p.dpd >= 181 THEN COALESCE(p.exposure, 0) ELSE 0 END), 0) AS dpd_181_above,
                     COALESCE(SUM(CASE WHEN p.loan_status = 'L' THEN COALESCE(p.exposure, 0) ELSE 0 END), 0) AS legal_amt,
-                    COALESCE(SUM(CASE WHEN COALESCE(p.loan_status, '') <> 'W' THEN COALESCE(p.exposure, 0) ELSE 0 END), 0) AS total_amt,
-                    COALESCE(SUM(CASE WHEN COALESCE(p.loan_status, '') <> 'W' AND p.performing_status = 'Non-Performing' THEN COALESCE(p.exposure, 0) ELSE 0 END), 0) AS npl_amt,
-                    COALESCE(SUM(CASE WHEN COALESCE(p.loan_status, '') <> 'W' THEN COALESCE(p.current_month_collection, 0) ELSE 0 END), 0) AS collection_amt
+                    COALESCE(SUM(CASE WHEN p.loan_status = 'W' THEN COALESCE(p.exposure, 0) ELSE 0 END), 0) AS writeoff_amt,
+                    COALESCE(SUM(COALESCE(p.exposure, 0)), 0) AS total_amt,
+                    COALESCE(SUM(CASE WHEN p.performing_status = 'Non-Performing' THEN COALESCE(p.exposure, 0) ELSE 0 END), 0) AS npl_amt,
+                    COALESCE(SUM(COALESCE(p.current_month_collection, 0)), 0) AS collection_amt
                 FROM cbs.portfolio p
                 JOIN cbs.loan l
                     ON p.account_no = l.account_no
@@ -208,7 +209,6 @@ public class PortfolioDpdAnalysisService {
                 LEFT JOIN cbs.product pr
                     ON CAST(l.product AS UNSIGNED) = pr.code_val
                 WHERE p.portfolio_date = :pDate
-                  AND COALESCE(p.loan_status, '') <> 'W'
                   AND COALESCE(pr.is_device, 0) = 1
                 """);
 
@@ -248,7 +248,8 @@ public class PortfolioDpdAnalysisService {
             BigDecimal d180 = bd(r.get("dpd_151_180"));
             BigDecimal d181 = bd(r.get("dpd_181_above"));
             BigDecimal legal = bd(r.get("legal_amt"));
-            BigDecimal total = d0.add(d30).add(d60).add(d90).add(d120).add(d150).add(d180).add(d181).add(legal);
+            BigDecimal writeoff = bd(r.get("writeoff_amt"));
+            BigDecimal total = d0.add(d30).add(d60).add(d90).add(d120).add(d150).add(d180).add(d181).add(legal).add(writeoff);
             BigDecimal nplAmt = bd(r.get("npl_amt"));
             BigDecimal nplPct = total.compareTo(BigDecimal.ZERO) > 0
                     ? nplAmt.multiply(BigDecimal.valueOf(100)).divide(total, 2, RoundingMode.HALF_UP)
@@ -264,6 +265,7 @@ public class PortfolioDpdAnalysisService {
             row.put("dpd_151_180", d180);
             row.put("dpd_181_above", d181);
             row.put("legal_amt", legal);
+            row.put("writeoff_amt", writeoff);
             row.put("total_amt", total);
             row.put("npl_amt", nplAmt);
             row.put("npl_pct", nplPct);
@@ -276,7 +278,7 @@ public class PortfolioDpdAnalysisService {
     private Map<String, Object> computeTotals(List<Map<String, Object>> rows) {
         BigDecimal d0 = BigDecimal.ZERO, d30 = BigDecimal.ZERO, d60 = BigDecimal.ZERO, d90 = BigDecimal.ZERO;
         BigDecimal d120 = BigDecimal.ZERO, d150 = BigDecimal.ZERO, d180 = BigDecimal.ZERO, d181 = BigDecimal.ZERO;
-        BigDecimal legal = BigDecimal.ZERO, total = BigDecimal.ZERO, nplAmt = BigDecimal.ZERO, collection = BigDecimal.ZERO;
+        BigDecimal legal = BigDecimal.ZERO, writeoff = BigDecimal.ZERO, total = BigDecimal.ZERO, nplAmt = BigDecimal.ZERO, collection = BigDecimal.ZERO;
 
         for (Map<String, Object> r : rows) {
             d0 = d0.add(bd(r.get("dpd_0")));
@@ -288,6 +290,7 @@ public class PortfolioDpdAnalysisService {
             d180 = d180.add(bd(r.get("dpd_151_180")));
             d181 = d181.add(bd(r.get("dpd_181_above")));
             legal = legal.add(bd(r.get("legal_amt")));
+            writeoff = writeoff.add(bd(r.get("writeoff_amt")));
             total = total.add(bd(r.get("total_amt")));
             nplAmt = nplAmt.add(bd(r.get("npl_amt")));
             collection = collection.add(bd(r.get("collection_amt")));
@@ -307,6 +310,7 @@ public class PortfolioDpdAnalysisService {
         t.put("dpd_151_180", d180);
         t.put("dpd_181_above", d181);
         t.put("legal_amt", legal);
+        t.put("writeoff_amt", writeoff);
         t.put("total_amt", total);
         t.put("npl_amt", nplAmt);
         t.put("npl_pct", nplPct);
@@ -318,7 +322,7 @@ public class PortfolioDpdAnalysisService {
         BigDecimal grand = bd(totals.get("total_amt"));
         Map<String, BigDecimal> pct = new LinkedHashMap<>();
         for (String key : List.of("dpd_0", "dpd_1_30", "dpd_31_60", "dpd_61_90",
-                "dpd_91_120", "dpd_121_150", "dpd_151_180", "dpd_181_above", "legal_amt")) {
+                "dpd_91_120", "dpd_121_150", "dpd_151_180", "dpd_181_above", "legal_amt", "writeoff_amt")) {
             BigDecimal val = bd(totals.get(key));
             BigDecimal p = grand.compareTo(BigDecimal.ZERO) > 0
                     ? val.multiply(BigDecimal.valueOf(100)).divide(grand, 2, RoundingMode.HALF_UP)
@@ -420,11 +424,11 @@ public class PortfolioDpdAnalysisService {
             c0.setCellValue("Fintrex Finance PLC — Portfolio DPD Analysis (As at " + data.get("asAtDate") + ")"
                     + (compareDate != null ? " vs " + compareDate : ""));
             c0.setCellStyle(titleStyle);
-            sheet.addMergedRegion(new CellRangeAddress(0, 0, 0, 12));
+            sheet.addMergedRegion(new CellRangeAddress(0, 0, 0, 13));
             rIdx++;
 
             String[] headers = {"Product", "0", "1-30", "31-60", "61-90", "91-120", "121-150", "151-180",
-                    "181&Above", "LEGAL", "Total", "NPL%", "Collection"};
+                    "181&Above", "LEGAL", "Write-Off", "Total", "NPL%", "Collection"};
             Row hRow = sheet.createRow(rIdx++);
             for (int i = 0; i < headers.length; i++) {
                 Cell hc = hRow.createCell(i);
@@ -450,7 +454,7 @@ public class PortfolioDpdAnalysisService {
             Row pRow = sheet.createRow(rIdx++);
             pRow.createCell(0).setCellValue("%");
             String[] pctCols = {"dpd_0", "dpd_1_30", "dpd_31_60", "dpd_61_90", "dpd_91_120",
-                    "dpd_121_150", "dpd_151_180", "dpd_181_above", "legal_amt", "total_amt"};
+                    "dpd_121_150", "dpd_151_180", "dpd_181_above", "legal_amt", "writeoff_amt", "total_amt"};
             for (int i = 0; i < pctCols.length; i++) {
                 Cell cell = pRow.createCell(i + 1);
                 cell.setCellValue(pcts.getOrDefault(pctCols[i], BigDecimal.ZERO).doubleValue());

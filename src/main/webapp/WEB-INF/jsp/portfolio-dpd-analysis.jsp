@@ -118,11 +118,11 @@
         }
         .pda-table thead th:first-child {
             text-align: left;
-            width: 13.5%;
+            width: 12.5%;
             padding-left: 0.45rem;
         }
-        .pda-table thead th:nth-child(12) {
-            width: 5.2%;
+        .pda-table thead th:nth-child(13) {
+            width: 5%;
         }
         .pda-table tbody td {
             padding: 0.38rem 0.26rem;
@@ -160,16 +160,16 @@
             padding-bottom: 0.24rem !important;
         }
         .pda-row-subtotal td {
-            background: linear-gradient(135deg, #312e81 0%, #4f46e5 100%) !important;
-            color: #ffffff !important;
+            background: #eef2ff !important;
+            color: #312e81 !important;
             font-weight: 700;
-            border-color: #4338ca !important;
+            border-color: #c7d2fe !important;
         }
         .pda-row-subtotal-prev td {
-            background: #eef2ff !important;
-            color: #3730a3 !important;
+            background: #f5f3ff !important;
+            color: #5b21b6 !important;
             font-size: 0.63rem !important;
-            border-color: #c7d2fe !important;
+            border-color: #ddd6fe !important;
         }
         .pda-row-subtotal-diff td {
             background: #fefce8 !important;
@@ -178,9 +178,23 @@
             border-color: #fde68a !important;
         }
         .pda-row-pct td {
-            background: #f1f5f9;
-            color: #334155;
+            background: #f8fafc;
+            color: #475569;
             font-weight: 700;
+        }
+        /* Skeleton Loader */
+        @keyframes pdaShimmer {
+            0% { background-position: -400px 0; }
+            100% { background-position: 400px 0; }
+        }
+        .pda-skel {
+            display: inline-block;
+            height: 12px;
+            width: 82%;
+            border-radius: 5px;
+            background: linear-gradient(90deg, #e2e8f0 25%, #f1f5f9 50%, #e2e8f0 75%);
+            background-size: 800px 100%;
+            animation: pdaShimmer 1.3s infinite linear;
         }
         .pda-device-tag {
             display: inline-block;
@@ -235,11 +249,8 @@
                         <h5 class="mb-0 fw-bold" style="color: #0f172a; font-size: 1.05rem;">Portfolio DPD Analysis</h5>
                     </div>
                     <div class="d-flex align-items-center gap-2">
-                        <button type="button" id="btnExportExcel" class="btn btn-sm pda-btn-success fw-semibold px-3">
+                        <button type="button" id="btnExportExcel" class="btn btn-sm pda-btn-success fw-semibold px-3" disabled>
                             <span class="fas fa-file-excel me-1"></span> Export Excel
-                        </button>
-                        <button type="button" onclick="window.print()" class="btn btn-sm btn-outline-secondary fw-semibold px-3">
-                            <span class="fas fa-print me-1"></span> Print
                         </button>
                     </div>
                 </div>
@@ -265,7 +276,7 @@
                     </div>
 
                     <div>
-                        <button type="button" id="btnRefresh" class="btn btn-sm pda-btn-primary fw-semibold px-3" style="height: 36px; border-radius: 9px;">
+                        <button type="button" id="btnRefresh" class="btn btn-sm pda-btn-primary fw-semibold px-3" style="height: 36px; border-radius: 9px;" disabled>
                             <span class="fas fa-sync-alt me-1"></span> Apply
                         </button>
                     </div>
@@ -324,13 +335,14 @@
                                 <th>151-180</th>
                                 <th>181 &amp;<br>Above</th>
                                 <th>LEGAL</th>
+                                <th>Write-<br>Off</th>
                                 <th>Total</th>
                                 <th>NPL%</th>
                                 <th>Collection</th>
                             </tr>
                         </thead>
                         <tbody id="pdaTableBody">
-                            <tr><td colspan="13" class="text-center text-muted py-4">Loading Portfolio DPD Analysis...</td></tr>
+                            <tr><td colspan="14" class="text-center text-muted py-4">Select filters above and click <strong>Apply</strong> to load Portfolio DPD Analysis.</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -356,7 +368,7 @@
     const BUCKET_COLS = [
         'dpd_0', 'dpd_1_30', 'dpd_31_60', 'dpd_61_90',
         'dpd_91_120', 'dpd_121_150', 'dpd_151_180', 'dpd_181_above',
-        'legal_amt', 'total_amt', 'npl_pct', 'collection_amt'
+        'legal_amt', 'writeoff_amt', 'total_amt', 'npl_pct', 'collection_amt'
     ];
 
     function fmtNum(v) {
@@ -478,9 +490,22 @@
         $('#compareSummaryRow').removeClass('d-none');
     }
 
+    function renderSkeletonRows(count) {
+        let html = '';
+        for (let i = 0; i < count; i++) {
+            html += '<tr>';
+            for (let c = 0; c < 14; c++) {
+                html += '<td><span class="pda-skel" style="width:' + (c === 0 ? '75%' : '85%') + ';"></span></td>';
+            }
+            html += '</tr>';
+        }
+        return html;
+    }
+
     function loadReport() {
         clearError();
-        $('#pdaTableBody').html('<tr><td colspan="13" class="text-center text-muted py-4">Loading Portfolio DPD Analysis...</td></tr>');
+        $('#compareSummaryRow').addClass('d-none');
+        $('#pdaTableBody').html(renderSkeletonRows(6));
         $('#btnRefresh').prop('disabled', true);
 
         fetch(CTX + '/api/portfolio-dpd-analysis/data?' + buildQueryParams())
@@ -504,7 +529,7 @@
 
                 const rows = data.rows || [];
                 if (!rows.length) {
-                    $('#pdaTableBody').html('<tr><td colspan="13" class="text-center text-muted py-4">No portfolio records found for the selected filters.</td></tr>');
+                    $('#pdaTableBody').html('<tr><td colspan="14" class="text-center text-muted py-4">No portfolio records found for the selected filters.</td></tr>');
                     return;
                 }
 
@@ -536,6 +561,7 @@
                     '<td>' + fmtPct(p.dpd_151_180) + '</td>' +
                     '<td>' + fmtPct(p.dpd_181_above) + '</td>' +
                     '<td>' + fmtPct(p.legal_amt) + '</td>' +
+                    '<td>' + fmtPct(p.writeoff_amt) + '</td>' +
                     '<td>' + fmtPct(p.total_amt) + '</td>' +
                     '<td></td><td></td></tr>';
 
@@ -543,7 +569,7 @@
             })
             .catch(err => {
                 showError('Unable to load Portfolio DPD Analysis: ' + err.message);
-                $('#pdaTableBody').html('<tr><td colspan="13" class="text-center text-danger py-4">Failed to load data.</td></tr>');
+                $('#pdaTableBody').html('<tr><td colspan="14" class="text-center text-danger py-4">Failed to load data.</td></tr>');
             })
             .finally(() => $('#btnRefresh').prop('disabled', false));
     }
@@ -559,16 +585,14 @@
             $('#compareGroup .pda-pill').removeClass('active');
             $(this).addClass('active');
             activeCompare = $(this).data('compare');
-            loadReport();
         });
 
-        $('#selectAsAtDate').on('change', loadReport);
         $('#btnRefresh').on('click', loadReport);
         $('#btnExportExcel').on('click', function () {
             window.location.href = CTX + '/api/portfolio-dpd-analysis/export?' + buildQueryParams();
         });
 
-        // Load metadata (available portfolio dates + products)
+        // Load metadata (available portfolio dates + products) and wait for user to click Apply
         fetch(CTX + '/api/portfolio-dpd-analysis/metadata')
             .then(r => r.json())
             .then(meta => {
@@ -578,7 +602,7 @@
                 dtSel.empty();
                 dates.forEach(d => dtSel.append($('<option>').val(d).text(d)));
                 populateProductDropdown();
-                loadReport();
+                $('#btnRefresh, #btnExportExcel').prop('disabled', false);
             })
             .catch(err => showError('Unable to load report metadata: ' + err.message));
     });
