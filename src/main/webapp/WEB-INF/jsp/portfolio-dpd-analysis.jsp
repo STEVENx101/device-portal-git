@@ -258,7 +258,7 @@
                 <div class="d-flex flex-wrap align-items-end gap-3">
                     <div>
                         <label class="form-label mb-1 fw-bold text-uppercase" style="font-size: 0.66rem; color: #64748b;">As-At Date</label>
-                        <select id="selectAsAtDate" class="form-select form-select-sm" style="min-width: 140px; border-radius: 9px;"></select>
+                        <input type="date" id="selectAsAtDate" class="form-control form-control-sm" style="min-width: 145px; height: 36px; border-radius: 9px;">
                     </div>
 
                     <div>
@@ -592,15 +592,18 @@
             window.location.href = CTX + '/api/portfolio-dpd-analysis/export?' + buildQueryParams();
         });
 
-        // Load metadata (available portfolio dates + products) and wait for user to click Apply
+        // Default As-At Date calendar to today's local date
+        const today = new Date();
+        const yyyy = today.getFullYear();
+        const mm = String(today.getMonth() + 1).padStart(2, '0');
+        const dd = String(today.getDate()).padStart(2, '0');
+        $('#selectAsAtDate').val(yyyy + '-' + mm + '-' + dd);
+
+        // Load Device Finance products (instant) and wait for user to click Apply
         fetch(CTX + '/api/portfolio-dpd-analysis/metadata')
             .then(r => r.json())
             .then(meta => {
                 allProducts = meta.products || [];
-                const dates = meta.dates || [];
-                const dtSel = $('#selectAsAtDate');
-                dtSel.empty();
-                dates.forEach(d => dtSel.append($('<option>').val(d).text(d)));
                 populateProductDropdown();
                 $('#btnRefresh, #btnExportExcel').prop('disabled', false);
             })

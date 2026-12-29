@@ -80,21 +80,7 @@ public class PortfolioDpdAnalysisService {
                 return metadataCache;
             }
 
-            // Use GROUP BY on raw portfolio_date (no DATE_FORMAT in SQL) so MySQL can use a Loose Index Scan
-            List<java.sql.Date> rawDates = jdbc.queryForList("""
-                    SELECT portfolio_date
-                    FROM cbs.portfolio
-                    WHERE portfolio_date IS NOT NULL
-                    GROUP BY portfolio_date
-                    ORDER BY portfolio_date DESC
-                    LIMIT 120
-                    """, java.sql.Date.class);
-
-            List<String> dates = new ArrayList<>(rawDates.size());
-            for (java.sql.Date d : rawDates) {
-                if (d != null) dates.add(d.toLocalDate().toString());
-            }
-
+            // Only fetch Device Finance products from tiny cbs.product table (no cbs.portfolio scan!)
             List<Map<String, Object>> products = jdbc.queryForList("""
                     SELECT product_name,
                            product_code,
@@ -109,8 +95,6 @@ public class PortfolioDpdAnalysisService {
                     """);
 
             Map<String, Object> meta = new LinkedHashMap<>();
-            meta.put("dates", dates);
-            meta.put("latestDate", dates.isEmpty() ? null : dates.get(0));
             meta.put("products", products);
 
             metadataCache = Collections.unmodifiableMap(meta);
@@ -126,14 +110,22 @@ public class PortfolioDpdAnalysisService {
             List<String> productCodes,
             String generatedBy) {
 
-        String resolvedDate = (asAtDate != null && !asAtDate.isBlank())
-                ? asAtDate.trim()
-                : jdbc.queryForObject(
-                        "SELECT DATE_FORMAT(MAX(portfolio_date), '%Y-%m-%d') FROM cbs.portfolio WHERE portfolio_date IS NOT NULL",
-                        String.class);
+        // Resolve to the latest available portfolio_date <= selected calendar date (handles weekends/holidays cleanly)
+        String resolvedDate;
+        if (asAtDate != null && !asAtDate.isBlank()) {
+            resolvedDate = jdbc.queryForObject("""
+                    SELECT DATE_FORMAT(MAX(portfolio_date), '%Y-%m-%d')
+                    FROM cbs.portfolio
+                    WHERE portfolio_date <= ?
+                    """, String.class, asAtDate.trim());
+        } else {
+            resolvedDate = jdbc.queryForObject(
+                    "SELECT DATE_FORMAT(MAX(portfolio_date), '%Y-%m-%d') FROM cbs.portfolio WHERE portfolio_date IS NOT NULL",
+                    String.class);
+        }
 
         if (resolvedDate == null || resolvedDate.isBlank()) {
-            throw new IllegalStateException("No portfolio data found in cbs.portfolio.");
+            throw new IllegalStateException("No portfolio snapshot found in cbs.portfolio on or before " + asAtDate);
         }
 
         String normalizedCompare = compareMode != null ? compareMode.trim().toUpperCase(Locale.ROOT) : "NONE";
