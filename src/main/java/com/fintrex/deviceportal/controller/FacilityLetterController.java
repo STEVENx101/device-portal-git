@@ -106,6 +106,7 @@ public class FacilityLetterController {
             String letterFileName = payload.getOrDefault("letterFileName", "");
             String letterType = payload.getOrDefault("letterType", "Full_Document");
             String outputFormat = payload.getOrDefault("outputFormat", "PDF");
+            String existingAgreementNo = payload.getOrDefault("existingAgreementNo", "");
             boolean inline = "true".equalsIgnoreCase(payload.getOrDefault("inline", "false"));
 
             User user = (User) session.getAttribute("currentUser");
@@ -113,7 +114,7 @@ public class FacilityLetterController {
 
             FacilityLetterService.GeneratedLetter doc = facilityLetterService.generateLetter(
                     leaseId, productId, productName,
-                    letterFileName, letterType, outputFormat, username);
+                    letterFileName, letterType, outputFormat, existingAgreementNo, username);
 
             return buildDocumentResponse(doc, inline);
         } catch (IllegalArgumentException e) {

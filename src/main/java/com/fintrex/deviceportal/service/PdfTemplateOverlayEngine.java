@@ -58,7 +58,8 @@ public class PdfTemplateOverlayEngine {
         putAll(m, "agreementNo",
                 "agreement no", "agreement no.", "agreement number", "facility no",
                 "new agreement no.", "new agreement number", "new facility agreement no",
-                "new facility agreement number", "new facility number",
+                "new facility agreement number", "new facility number");
+        putAll(m, "existingAgreementNo",
                 "existing agreement no.", "existing agreement number", "old agreement no.");
         putAll(m, "facilityActivateDate",
                 "activation date", "agreement date", "loan approved date", "facility approved date",
@@ -202,7 +203,7 @@ public class PdfTemplateOverlayEngine {
         }
     }
 
-    private record StampField(Rectangle rect, String value, float fontSize) {}
+    private record StampField(Rectangle rect, String value, float fontSize, String normLabel, boolean isGuarantorField) {}
 
     private record TextToken(float xLeft, float xRight, float baselineY, float fontSize, String text) {
         boolean isRuleGlyphs() {
@@ -307,21 +308,45 @@ public class PdfTemplateOverlayEngine {
                 List<PdfAnnotation> annotations = sortAnnotationsReadingOrder(new ArrayList<>(page.getAnnotations()));
                 List<StampField> toStamp = new ArrayList<>();
 
+                // Detect horizontal bands that already have Date/Month/Year (so stray "Activation Date" helper notes on the same line are stripped)
+                // and bands that have "Last rental schedule date" (so "Year" on that line uses maturityYearShort instead of actYearShort).
+                List<Float> dateMonthYearBands = new ArrayList<>();
+                List<Float> lastRentalBands = new ArrayList<>();
+                for (PdfAnnotation a : annotations) {
+                    if (!PdfName.FreeText.equals(a.getSubtype())) continue;
+                    String nl = normalize(a.getContents() != null ? a.getContents().toUnicodeString() : "");
+                    float cy = a.getRectangle().toRectangle().getBottom() + a.getRectangle().toRectangle().getHeight() * 0.5f;
+                    if ("date".equals(nl) || "month".equals(nl)) dateMonthYearBands.add(cy);
+                    if ("last rental schedule date".equals(nl)) lastRentalBands.add(cy);
+                }
+
                 for (PdfAnnotation annot : annotations) {
                     if (!PdfName.FreeText.equals(annot.getSubtype())) {
                         continue;
                     }
                     String rawLabel = annot.getContents() != null ? annot.getContents().toUnicodeString() : "";
+                    String normLabel = normalize(rawLabel);
                     Rectangle rect = annot.getRectangle().toRectangle();
+                    float cy = rect.getBottom() + rect.getHeight() * 0.5f;
                     float fontSize = extractFontSize(annot, rect);
 
                     // Always remove the red placeholder FreeText annotation
                     page.removeAnnotation(annot);
 
                     if (mode == LetterDocumentEngine.RenderMode.FULL_DOCUMENT) {
-                        String resolved = resolveValue(rawLabel, placeholders, seqCounters);
+                        // Strip duplicate "Activation Date" helper comment sitting on the same line as Date / Month / Year
+                        if ("activation date".equals(normLabel) && isNearAnyBand(cy, dateMonthYearBands, 14f)) {
+                            continue;
+                        }
+                        String resolved;
+                        if ("year".equals(normLabel) && isNearAnyBand(cy, lastRentalBands, 14f)) {
+                            resolved = safeTrim(placeholders.get("maturityYearShort"));
+                        } else {
+                            resolved = resolveValue(rawLabel, placeholders, seqCounters);
+                        }
+                        boolean isGuarantor = normLabel.startsWith("guarantor");
                         if (!resolved.isBlank()) {
-                            toStamp.add(new StampField(rect, resolved, fontSize));
+                            toStamp.add(new StampField(rect, resolved, isGuarantor ? 9.0f : fontSize, normLabel, isGuarantor));
                         }
                     }
                 }
@@ -329,8 +354,9 @@ public class PdfTemplateOverlayEngine {
                 if (!toStamp.isEmpty()) {
                     List<TextToken> pageTokens = extractPageTextTokens(page);
                     PdfCanvas pdfCanvas = new PdfCanvas(page);
+                    Map<StampField, Float> snappedLeftX = new IdentityHashMap<>();
                     for (StampField field : toStamp) {
-                        stampText(pdfCanvas, page, font, field, toStamp, pageTokens);
+                        stampText(pdfCanvas, page, font, field, toStamp, pageTokens, snappedLeftX, placeholders);
                     }
                 }
             }
@@ -359,23 +385,43 @@ public class PdfTemplateOverlayEngine {
                 PdfPage outPage = outDoc.addNewPage(new PageSize(pageBox));
                 PdfCanvas pdfCanvas = new PdfCanvas(outPage);
 
+                List<PdfAnnotation> sortedAnnots = sortAnnotationsReadingOrder(new ArrayList<>(srcPage.getAnnotations()));
+                List<Float> dateMonthYearBands = new ArrayList<>();
+                List<Float> lastRentalBands = new ArrayList<>();
+                for (PdfAnnotation a : sortedAnnots) {
+                    if (!PdfName.FreeText.equals(a.getSubtype())) continue;
+                    String nl = normalize(a.getContents() != null ? a.getContents().toUnicodeString() : "");
+                    float cy = a.getRectangle().toRectangle().getBottom() + a.getRectangle().toRectangle().getHeight() * 0.5f;
+                    if ("date".equals(nl) || "month".equals(nl)) dateMonthYearBands.add(cy);
+                    if ("last rental schedule date".equals(nl)) lastRentalBands.add(cy);
+                }
+
                 List<StampField> toStamp = new ArrayList<>();
-                for (PdfAnnotation annot : sortAnnotationsReadingOrder(new ArrayList<>(srcPage.getAnnotations()))) {
+                for (PdfAnnotation annot : sortedAnnots) {
                     if (!PdfName.FreeText.equals(annot.getSubtype())) {
                         continue;
                     }
                     String rawLabel = annot.getContents() != null ? annot.getContents().toUnicodeString() : "";
-                    String resolved = resolveValue(rawLabel, placeholders, seqCounters);
+                    String normLabel = normalize(rawLabel);
+                    Rectangle rect = annot.getRectangle().toRectangle();
+                    float cy = rect.getBottom() + rect.getHeight() * 0.5f;
+                    if ("activation date".equals(normLabel) && isNearAnyBand(cy, dateMonthYearBands, 14f)) {
+                        continue;
+                    }
+                    String resolved = ("year".equals(normLabel) && isNearAnyBand(cy, lastRentalBands, 14f))
+                            ? safeTrim(placeholders.get("maturityYearShort"))
+                            : resolveValue(rawLabel, placeholders, seqCounters);
                     if (!resolved.isBlank()) {
-                        Rectangle rect = annot.getRectangle().toRectangle();
                         float fontSize = extractFontSize(annot, rect);
-                        toStamp.add(new StampField(rect, resolved, fontSize));
+                        boolean isGuarantor = normLabel.startsWith("guarantor");
+                        toStamp.add(new StampField(rect, resolved, isGuarantor ? 9.0f : fontSize, normLabel, isGuarantor));
                     }
                 }
                 if (!toStamp.isEmpty()) {
                     List<TextToken> pageTokens = extractPageTextTokens(srcPage);
+                    Map<StampField, Float> snappedLeftX = new IdentityHashMap<>();
                     for (StampField field : toStamp) {
-                        stampText(pdfCanvas, outPage, font, field, toStamp, pageTokens);
+                        stampText(pdfCanvas, outPage, font, field, toStamp, pageTokens, snappedLeftX, placeholders);
                     }
                 }
             }
@@ -387,13 +433,22 @@ public class PdfTemplateOverlayEngine {
         }
     }
 
+    private static boolean isNearAnyBand(float y, List<Float> bands, float tolerance) {
+        for (float b : bands) {
+            if (Math.abs(y - b) <= tolerance) return true;
+        }
+        return false;
+    }
+
     private void stampText(
             PdfCanvas pdfCanvas,
             PdfPage page,
             PdfFont font,
             StampField field,
             List<StampField> pageFields,
-            List<TextToken> pageTokens) {
+            List<TextToken> pageTokens,
+            Map<StampField, Float> snappedLeftX,
+            Map<String, String> placeholders) {
 
         Rectangle rect = field.rect();
         float x = rect.getX();
@@ -413,7 +468,7 @@ public class PdfTemplateOverlayEngine {
                 float dy = Math.abs((tok.baselineY + tok.fontSize * 0.35f) - rectCenterY);
                 if (dy > 14f) continue;
                 float dx = x - tok.xRight; // positive = box is right of colon; small negative = slightly overlapping colon
-                if (dx >= -14f && dx <= 42f) {
+                if (dx >= -14f && dx <= 75f) {
                     float score = dy * 2.5f + Math.abs(dx);
                     if (score < bestColonScore) {
                         bestColonScore = score;
@@ -438,7 +493,29 @@ public class PdfTemplateOverlayEngine {
                         }
                     }
                 }
-                x = (betweenTok != null ? betweenTok.xRight : bestColon.xRight) + 6f;
+                // Also check if there is an underline starting right after the colon (e.g. Schedule "Date : ........")
+                TextToken rowUnderline = null;
+                for (TextToken tok : pageTokens) {
+                    if (!tok.isUnderline()) continue;
+                    if (Math.abs(tok.baselineY - bestColon.baselineY) <= 6f
+                            && tok.xLeft >= bestColon.xRight - 4f
+                            && tok.xRight > rect.getX() - 10f
+                            && tok.xLeft < rect.getRight() + 10f) {
+                        rowUnderline = tok;
+                        break;
+                    }
+                }
+                if (betweenTok != null) {
+                    x = betweenTok.xRight + 6f;
+                } else if (rowUnderline != null && (rowUnderline.xLeft - bestColon.xRight) > 15f) {
+                    // Preserve column-aligned underline start (e.g. Schedule "Date :       ..........")
+                    x = rowUnderline.xLeft + 3f;
+                    snappedBaselineY = rowUnderline.baselineY + 2.2f;
+                    matchedUnderline = rowUnderline;
+                } else {
+                    x = bestColon.xRight + 6f;
+                }
+                snappedLeftX.put(field, x);
             } else {
                 // 2. Check for an underline (____) directly beneath/behind the annotation box
                 TextToken bestUnderline = null;
@@ -456,7 +533,6 @@ public class PdfTemplateOverlayEngine {
                 if (bestUnderline != null) {
                     matchedUnderline = bestUnderline;
                     snappedBaselineY = bestUnderline.baselineY + 2.2f;
-                    // Start near the beginning of the underline so long values use the full blank space
                     x = bestUnderline.xLeft + 3f;
                 } else {
                     // 3. Check for connecting paragraph text immediately to the left on the same horizontal band
@@ -480,6 +556,39 @@ public class PdfTemplateOverlayEngine {
                         if (x < bestLeft.xRight + 3.5f) {
                             x = bestLeft.xRight + 4f;
                         }
+                    } else {
+                        // 4. Stacked continuation field (e.g. Invoice "Client's address" directly below colon-snapped "Client's initial name")
+                        for (Map.Entry<StampField, Float> prevEntry : snappedLeftX.entrySet()) {
+                            Rectangle pr = prevEntry.getKey().rect();
+                            float vGap = pr.getBottom() - rect.getTop();
+                            if (vGap >= 4f && vGap <= 36f && Math.abs(pr.getX() - rect.getX()) <= 20f) {
+                                x = prevEntry.getValue();
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Offer Letter helper: on "[Commencing from <Start rental schedule date> 20 ___]",
+        // if "20" sits to the right on the same baseline with no Year annotation, stamp the 2-digit start year after "20".
+        if ("start rental schedule date".equals(field.normLabel()) && snappedBaselineY != null && pageTokens != null) {
+            String startYr2 = safeTrim(placeholders.get("startYearShort"));
+            if (!startYr2.isEmpty()) {
+                for (TextToken tok : pageTokens) {
+                    if ("20".equals(tok.text().trim())
+                            && Math.abs(tok.baselineY - snappedBaselineY) <= 5f
+                            && tok.xLeft > x + 30f) {
+                        pdfCanvas.saveState();
+                        pdfCanvas.beginText();
+                        pdfCanvas.setFontAndSize(font, field.fontSize());
+                        pdfCanvas.setFillColor(ColorConstants.BLACK);
+                        pdfCanvas.moveText(tok.xRight + 2f, tok.baselineY);
+                        pdfCanvas.showText(startYr2);
+                        pdfCanvas.endText();
+                        pdfCanvas.restoreState();
+                        break;
                     }
                 }
             }

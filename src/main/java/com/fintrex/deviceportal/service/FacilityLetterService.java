@@ -104,6 +104,10 @@ public class FacilityLetterService {
         if (Files.isDirectory(configured)) {
             return configured;
         }
+        Path localNewLeaseDocs = Paths.get("docs", "NEW lease doc").toAbsolutePath().normalize();
+        if (Files.isDirectory(localNewLeaseDocs)) {
+            return localNewLeaseDocs;
+        }
         Path localLeaseDocs = Paths.get("docs", "Lease documents").toAbsolutePath().normalize();
         if (Files.isDirectory(localLeaseDocs)) {
             return localLeaseDocs;
@@ -117,9 +121,9 @@ public class FacilityLetterService {
 
     /**
      * Scans the external CBS PDF templates folder (outside Git).
-     * Supports both:
-     *  - Flat 1-level Lease Documents folders: "<ClientType> 2W, 3W, 4W Registered|Unregistered/<Letter>.pdf"
-     *  - Nested 2-level folders: "<Product Pack>/<Client Type>/[Subfolder]/<Letter>.pdf"
+     * Supports:
+     *  - NEW lease doc layout: "<ClientType - 2W, 3W & 4W Registerd|Unregsitered>/<Compulsory|Optional>/<Letter>.pdf"
+     *  - Flat 1-level layout: "<ClientType> 2W, 3W, 4W Registered|Unregistered/<Letter>.pdf"
      */
     public List<Map<String, Object>> getCbsPdfTemplates() {
         Path root = getCbsTemplatesDirectory();
@@ -139,30 +143,38 @@ public class FacilityLetterService {
                 String relUnix = rel.toString().replace('\\', '/');
                 String[] parts = relUnix.split("/");
 
+                String folder = parts.length >= 1 ? parts[0] : "";
+                String fl = folder.toLowerCase(Locale.ROOT);
                 String clientType;
                 String regStatus;
                 String subGroup = "";
 
-                if (parts.length == 2) {
-                    // New Lease documents layout: "<ClientType> 2W, 3W, 4W [Registered|Unregistered]/<file>.pdf"
-                    String folder = parts[0];
-                    String fl = folder.toLowerCase(Locale.ROOT);
-                    if (fl.contains("co. applicant") || fl.contains("co applicant") || fl.contains("joint")) {
-                        clientType = "Applicant & Co. Applicant";
-                    } else if (fl.contains("limited") || fl.contains("corporate")) {
-                        clientType = "Limited Liability";
-                    } else if (fl.contains("individual")) {
-                        clientType = "Individual";
-                    } else {
-                        clientType = folder;
-                    }
-                    regStatus = fl.contains("unregistered") ? "Unregistered"
-                            : (fl.contains("registered") ? "Registered" : "All");
+                if (fl.contains("co. applicant") || fl.contains("co applicant") || fl.contains("joint")) {
+                    clientType = "Applicant & Co. Applicant";
+                } else if (fl.contains("limited") || fl.contains("corporate")) {
+                    clientType = "Limited Liability";
+                } else if (fl.contains("individual")) {
+                    clientType = "Individual";
                 } else {
-                    // Legacy 2+ level layout fallback
-                    regStatus = parts.length >= 1 ? parts[0] : "All";
-                    clientType = parts.length >= 2 ? parts[1] : "All";
-                    subGroup = parts.length >= 4 ? parts[2] : "";
+                    clientType = parts.length >= 2 ? parts[1] : folder;
+                }
+
+                // Handle folder typos ("Registerd", "Unregisterd", "Unregsitered")
+                if (fl.contains("unreg")) {
+                    regStatus = "Unregistered";
+                } else if (fl.contains("reg")) {
+                    regStatus = "Registered";
+                } else {
+                    regStatus = "All";
+                }
+
+                if (parts.length >= 3) {
+                    String p1 = parts[1].trim();
+                    if ("Compulsory".equalsIgnoreCase(p1) || "Optional".equalsIgnoreCase(p1)) {
+                        subGroup = p1;
+                    } else if (parts.length >= 4) {
+                        subGroup = parts[2].trim();
+                    }
                 }
 
                 String rawName = pdf.getFileName().toString();
@@ -170,7 +182,7 @@ public class FacilityLetterService {
                         .replaceFirst("^\\d+\\.\\s*", "")
                         .replaceAll("\\s{2,}", " ")
                         .trim();
-                String displayName = subGroup.isEmpty() ? baseName : (baseName + " [" + subGroup + "]");
+                String displayName = subGroup.isEmpty() ? baseName : ("[" + subGroup + "] " + baseName);
 
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("file_name", CBS_PDF_PREFIX + relUnix);
@@ -182,7 +194,9 @@ public class FacilityLetterService {
                 item.put("template_format", "PDF");
                 list.add(item);
             }
-            list.sort(Comparator.comparing(m -> String.valueOf(m.get("letter_name")), String.CASE_INSENSITIVE_ORDER));
+            list.sort(Comparator
+                    .comparingInt((Map<String, Object> m) -> "Compulsory".equalsIgnoreCase(String.valueOf(m.get("sub_group"))) ? 0 : 1)
+                    .thenComparing(m -> String.valueOf(m.get("letter_name")), String.CASE_INSENSITIVE_ORDER));
         } catch (IOException e) {
             log.warn("Unable to scan CBS PDF templates directory {}: {}", root, e.getMessage());
         }
@@ -458,6 +472,7 @@ public class FacilityLetterService {
             String letterFileName,
             String letterType,
             String outputFormat,
+            String existingAgreementNo,
             String username) {
 
         boolean isCbsPdf = letterFileName != null && letterFileName.startsWith(CBS_PDF_PREFIX);
@@ -506,6 +521,9 @@ public class FacilityLetterService {
             }
             PlaceholderResult loaded = loadLeasePlaceholders(accountNo.trim(), displayName);
             placeholders = loaded.placeholders();
+            if (existingAgreementNo != null && !existingAgreementNo.isBlank()) {
+                placeholders.put("existingAgreementNo", existingAgreementNo.trim());
+            }
             cusFullName = loaded.cusFullName().isBlank() ? "Customer" : loaded.cusFullName();
             cusNic = loaded.cusNic();
             agreementNo = loaded.agreementNo();
@@ -752,8 +770,8 @@ public class FacilityLetterService {
         }
         Map<String, Object> r = rows.get(0);
 
-        String cusFullName = str(r.get("customer_full_name"));
-        String cusShortName = str(r.get("customer_short_name"));
+        String cusFullName = toTitleCase(str(r.get("customer_full_name")));
+        String cusShortName = toTitleCase(str(r.get("customer_short_name")));
         if (cusShortName.isBlank())
             cusShortName = cusFullName;
         String cusNic = str(r.get("customer_nic"));
@@ -769,13 +787,18 @@ public class FacilityLetterService {
         String tenor = str(r.get("period"));
         String rentalFormatted = formatMoney(r.get("rental"));
 
-        String actDate = str(r.get("disbursed_date"));
-        if (actDate.isBlank())
-            actDate = str(r.get("start_date"));
-        String actDateWord = formatActivationDateWords(actDate);
+        String actDateRaw = str(r.get("disbursed_date"));
+        if (actDateRaw.isBlank())
+            actDateRaw = str(r.get("start_date"));
+        String actDate = formatDisplayDate(actDateRaw);
+        String actDateWord = formatActivationDateWords(actDateRaw);
 
-        String rentalStartDate = str(r.get("start_date"));
-        String rentalEndDate = str(r.get("maturity_date"));
+        String rentalStartRaw = str(r.get("start_date"));
+        String rentalEndRaw = str(r.get("maturity_date"));
+        String rentalStartDate = formatDayMonth(rentalStartRaw);
+        String rentalEndDate = formatDayMonth(rentalEndRaw);
+        String startYearShort = extractYear2(rentalStartRaw);
+        String maturityYearShort = extractYear2(rentalEndRaw);
 
         String dueDate = "";
         String dueDayRaw = str(r.get("due_day"));
@@ -785,9 +808,9 @@ public class FacilityLetterService {
             } catch (Exception ignored) {
                 dueDate = dueDayRaw;
             }
-        } else if (!rentalStartDate.isBlank()) {
+        } else if (!rentalStartRaw.isBlank()) {
             try {
-                dueDate = dayWithSuffix(LocalDate.parse(rentalStartDate.substring(0, 10)).getDayOfMonth());
+                dueDate = dayWithSuffix(LocalDate.parse(rentalStartRaw.substring(0, 10)).getDayOfMonth());
             } catch (Exception ignored) {
             }
         }
@@ -813,10 +836,15 @@ public class FacilityLetterService {
         String coAddress = str(r.get("co_borrower_address"));
         String[] coAddrParts = splitAddress3(coAddress);
 
-        String coFullName = str(r.get("co_borrower_full_name"));
-        String coShortName = str(r.get("co_borrower_short_name"));
+        String coFullName = toTitleCase(str(r.get("co_borrower_full_name")));
+        String coShortName = toTitleCase(str(r.get("co_borrower_short_name")));
         if (coShortName.isBlank())
             coShortName = coFullName;
+
+        String g1Name = toTitleCase(str(r.get("guarantor1_name")));
+        String g2Name = toTitleCase(str(r.get("guarantor2_name")));
+        String g3Name = toTitleCase(str(r.get("guarantor3_name")));
+        String vendorNameFormatted = toTitleCase(str(r.get("vendor_name")));
 
         String upfrontCharges = formatMoney(r.get("total_upfront_charges"));
         boolean isRmv = "RMV No Objection Letter".equalsIgnoreCase(letterDisplayName);
@@ -829,7 +857,7 @@ public class FacilityLetterService {
 
         p.put("regNo", isRmv ? regNoOnly : regOrFallback);
         p.put("chassisNo", nonBlankOrSpace(chassisNo));
-        p.put("vendorName", nonBlankOrSpace(r.get("vendor_name")));
+        p.put("vendorName", nonBlankOrSpace(vendorNameFormatted));
         p.put("vendorAddress", nonBlankOrSpace(r.get("vendor_address")));
         p.put("vendorNic", nonBlankOrSpace(r.get("vendor_nic")));
         p.put("makeModel", nonBlankOrSpace(makeModel));
@@ -840,6 +868,7 @@ public class FacilityLetterService {
         p.put("leaseAmount", leaseAmount);
         p.put("amountInWord", NumberToWordsConverter.convert(leaseAmount));
         p.put("agreementNo", agreementNo.isBlank() ? "                                 " : agreementNo);
+        p.put("existingAgreementNo", "");
         p.put("facilityActivateDate", actDate.isBlank() ? "                                 " : actDate);
         p.put("facilityActiveDateWord", actDateWord);
 
@@ -867,36 +896,38 @@ public class FacilityLetterService {
         p.put("polno", nonBlankOrSpace(r.get("insurance_policy_no")));
         p.put("insAddress", nonBlankOrSpace(r.get("insurance_address")));
 
-        // Guarantors 1, 2, 3 (from cbs.client)
-        p.put("ghname", str(r.get("guarantor1_name")));
+        // Guarantors 1, 2, 3 (from cbs.client, title-cased)
+        p.put("ghname", g1Name);
         p.put("ghnic", str(r.get("guarantor1_nic")));
         p.put("adrsth", str(r.get("guarantor1_address")));
-        p.put("ghnames", str(r.get("guarantor2_name")));
+        p.put("ghnames", g2Name);
         p.put("g2Nic", str(r.get("guarantor2_nic")));
         p.put("g2Address", str(r.get("guarantor2_address")));
-        p.put("gcnm", nonBlankOrSpace(r.get("guarantor3_name")));
+        p.put("gcnm", nonBlankOrSpace(g3Name));
         p.put("ganc", nonBlankOrSpace(r.get("guarantor3_nic")));
         p.put("gdars", nonBlankOrSpace(r.get("guarantor3_address")));
 
         // Rental dates & derived composite fields for CBS PDF templates
         p.put("rentalStartDate", rentalStartDate.isBlank() ? "                            " : rentalStartDate);
         p.put("rentalEndDate", rentalEndDate.isBlank() ? "                            " : rentalEndDate);
+        p.put("startYearShort", startYearShort);
+        p.put("maturityYearShort", maturityYearShort);
         p.put("dfg", dueDate);
         p.put("dueDate", dueDate);
         p.put("rentalAmount", rentalFormatted);
         p.put("ratePercent", interestRate.isBlank() ? "" : interestRate + "%");
         p.put("monthRange", tenor.isBlank() ? "" : ("1 - " + tenor));
-        p.put("tenorFromTo", (!rentalStartDate.isBlank() && !rentalEndDate.isBlank())
-                ? (rentalStartDate + " to " + rentalEndDate)
+        p.put("tenorFromTo", (!rentalStartRaw.isBlank() && !rentalEndRaw.isBlank())
+                ? (formatDisplayDate(rentalStartRaw) + " to " + formatDisplayDate(rentalEndRaw))
                 : tenor);
 
         // Activation date split parts (Date / Month / 2-digit Year for "dated [Date] day of [Month] 20[Year]")
         String actDayOrd = "";
         String actMonthNm = "";
         String actYear2 = "";
-        if (!actDate.isBlank() && actDate.length() >= 10) {
+        if (!actDateRaw.isBlank() && actDateRaw.length() >= 10) {
             try {
-                LocalDate ad = LocalDate.parse(actDate.substring(0, 10));
+                LocalDate ad = LocalDate.parse(actDateRaw.substring(0, 10));
                 actDayOrd = dayWithSuffix(ad.getDayOfMonth());
                 actMonthNm = ad.format(DateTimeFormatter.ofPattern("MMMM", Locale.ENGLISH));
                 actYear2 = String.format("%02d", ad.getYear() % 100);
@@ -927,9 +958,6 @@ public class FacilityLetterService {
         p.put("clientAddressLines123", String.join("\n", addrLines));
 
         List<String> guarantorsList = new ArrayList<>();
-        String g1Name = str(r.get("guarantor1_name"));
-        String g2Name = str(r.get("guarantor2_name"));
-        String g3Name = str(r.get("guarantor3_name"));
         if (!g1Name.isBlank())
             guarantorsList.add("1. " + g1Name);
         if (!g2Name.isBlank())
@@ -976,6 +1004,71 @@ public class FacilityLetterService {
         } catch (Exception e) {
             return dateStr;
         }
+    }
+
+    private static String formatDisplayDate(String dateStr) {
+        if (dateStr == null || dateStr.isBlank()) return "";
+        try {
+            LocalDate d = LocalDate.parse(dateStr.substring(0, 10));
+            return d.format(DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ENGLISH));
+        } catch (Exception e) {
+            return dateStr;
+        }
+    }
+
+    private static String formatDayMonth(String dateStr) {
+        if (dateStr == null || dateStr.isBlank()) return "";
+        try {
+            LocalDate d = LocalDate.parse(dateStr.substring(0, 10));
+            return dayWithSuffix(d.getDayOfMonth()) + " " +
+                    d.format(DateTimeFormatter.ofPattern("MMMM", Locale.ENGLISH));
+        } catch (Exception e) {
+            return dateStr;
+        }
+    }
+
+    private static String extractYear2(String dateStr) {
+        if (dateStr == null || dateStr.isBlank()) return "";
+        try {
+            LocalDate d = LocalDate.parse(dateStr.substring(0, 10));
+            return String.format("%02d", d.getYear() % 100);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static String toTitleCase(String input) {
+        if (input == null || input.isBlank()) return "";
+        Set<String> keepUpper = Set.of("PLC", "PLC.", "LTD", "LTD.", "LLC", "PTE", "PVT", "(PVT)", "NDB", "BOC", "HNB", "DFCC", "SDB");
+        String[] words = input.trim().split("\\s+");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < words.length; i++) {
+            if (i > 0) sb.append(' ');
+            String w = words[i];
+            String upper = w.toUpperCase(Locale.ROOT);
+            if (keepUpper.contains(upper)) {
+                sb.append(upper.equals("(PVT)") ? "(Pvt)" : (upper.equals("PVT") ? "Pvt" : upper));
+                continue;
+            }
+            if (w.contains(".") && w.replace(".", "").length() <= 4 && w.matches("[A-Za-z.]+")) {
+                sb.append(upper);
+                continue;
+            }
+            StringBuilder wb = new StringBuilder(w.length());
+            boolean capNext = true;
+            for (int c = 0; c < w.length(); c++) {
+                char ch = w.charAt(c);
+                if (Character.isLetter(ch)) {
+                    wb.append(capNext ? Character.toUpperCase(ch) : Character.toLowerCase(ch));
+                    capNext = false;
+                } else {
+                    wb.append(ch);
+                    capNext = (ch == '-' || ch == '(' || ch == '/' || ch == '.');
+                }
+            }
+            sb.append(wb);
+        }
+        return sb.toString();
     }
 
     private static BigDecimal toBigDecimal(Object val) {

@@ -448,6 +448,12 @@
                                 </div>
                             </div>
 
+                            <!-- Optional Existing / Old Facility No (shown for Lien / Refinance / Pledge letters) -->
+                            <div id="existingFacilityWrap" class="mb-3 d-none">
+                                <div class="fl-step-label">Existing / Old Facility No <span class="text-muted fw-normal">(for Lien / Refinance)</span></div>
+                                <input type="text" id="existingAgreementInput" class="form-control form-control-sm" placeholder="Enter existing or old agreement no (optional)">
+                            </div>
+
                             <!-- Step 4: Print Mode -->
                             <div class="mb-4">
                                 <div class="fl-step-label"><span class="fl-step-num">4</span> Print Mode</div>
@@ -775,6 +781,7 @@
             productName: productName,
             letterFileName: letterFileName,
             leaseId: leaseId,
+            existingAgreementNo: ($('#existingAgreementInput').val() || '').trim(),
             letterType: selectedMode,
             outputFormat: outputFormat,
             inline: String(inline)
@@ -889,6 +896,16 @@
         // Lease Document filters (Client Type -> Vehicle Status -> Letter Template)
         $('#selectCbsClientType').on('change', updateCbsPacks);
         $('#selectCbsPack').on('change', renderLetterChoices);
+        $('#selectLetter').on('change', function () {
+            const fn = (letterChoices.getValue(true) || '').toLowerCase();
+            const needsOld = fn.includes('lien') || fn.includes('refinance') || fn.includes('re-finance') || fn.includes('pledge');
+            if (needsOld) {
+                $('#existingFacilityWrap').removeClass('d-none');
+            } else {
+                $('#existingFacilityWrap').addClass('d-none');
+                $('#existingAgreementInput').val('');
+            }
+        });
 
         // Actions
         $('#previewPdfBtn').on('click', () => requestDocument('PDF', true));
