@@ -1,5 +1,7 @@
 package com.fintrex.deviceportal.controller;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fintrex.deviceportal.config.ActiveDirectoryAuthenticator;
 import com.fintrex.deviceportal.dto.User;
 import com.fintrex.deviceportal.service.UserService;
@@ -19,11 +21,32 @@ import java.util.Map;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.RequestBody;
+import java.net.URI;
 import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.concurrent.ConcurrentHashMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 @Controller
 public class AuthController {
+
+    private static final Logger log = LoggerFactory.getLogger(AuthController.class);
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    public static final String LOGIN_CSRF_ATTR = "LOGIN_CSRF_TOKEN";
+    private static final int MAX_LOGIN_ATTEMPTS = 10;
+    private static final long RATE_LIMIT_WINDOW_MS = 5 * 60_000L; // 5 minutes
+
+    private record AttemptWindow(int count, long windowStartMs) {}
+    private final ConcurrentHashMap<String, AttemptWindow> failedLoginAttempts = new ConcurrentHashMap<>();
 
     private final UserService userService;
     private final ActiveDirectoryAuthenticator adAuthenticator;
@@ -66,14 +89,25 @@ public class AuthController {
     public ResponseEntity<Map<String, Object>> login(
             @RequestParam("username") String username,
             @RequestParam("password") String password,
+            HttpServletRequest request,
             HttpSession session) {
 
         Map<String, Object> response = new HashMap<>();
+        String clientIp = extractClientIp(request);
+        String rateKey = clientIp + "|" + (username != null ? username.trim().toLowerCase() : "");
+        if (isRateLimited(rateKey)) {
+            log.warn("Rate-limited login attempt for '{}' from {}", username, clientIp);
+            response.put("success", false);
+            response.put("message", "Too many failed login attempts. Please wait 5 minutes and try again.");
+            return ResponseEntity.status(429).body(response);
+        }
+
         User user;
 
         if ("ad".equalsIgnoreCase(authMode)) {
             ActiveDirectoryAuthenticator.AuthResult adResult = adAuthenticator.authenticate(username, password);
             if (!adResult.success()) {
+                recordFailedAttempt(rateKey);
                 response.put("success", false);
                 response.put("message", adResult.message());
                 return ResponseEntity.status(401).body(response);
@@ -96,6 +130,7 @@ public class AuthController {
                 user = userService.getUserByEmail(shortUser + "@fintrexfinance.com");
             }
             if (user == null) {
+                recordFailedAttempt(rateKey);
                 response.put("success", false);
                 response.put("message", "AD login succeeded, but user '" + shortUser + "' is not registered in this portal.");
                 return ResponseEntity.status(403).body(response);
@@ -105,7 +140,10 @@ public class AuthController {
         }
 
         if (user != null) {
-            session.removeAttribute("loggedOut"); // Clear logged out flag if set
+            failedLoginAttempts.remove(rateKey);
+            // Rotate JSESSIONID on authentication to prevent session fixation attacks
+            request.changeSessionId();
+            session.removeAttribute("loggedOut");
             session.setAttribute("currentUser", user);
             session.setAttribute("permittedScreens", userService.getPermittedScreens(user.getUserTypeId()));
 
@@ -113,6 +151,7 @@ public class AuthController {
             response.put("message", "Login successful!");
             return ResponseEntity.ok(response);
         } else {
+            recordFailedAttempt(rateKey);
             response.put("success", false);
             response.put("message", "Invalid username or password.");
             return ResponseEntity.badRequest().body(response);
@@ -121,24 +160,65 @@ public class AuthController {
 
     @PostMapping("/api/login-callback")
     @ResponseBody
-    public ResponseEntity<Map<String, Object>> loginCallback(@RequestBody Map<String, Object> payload, HttpSession session) {
+    public ResponseEntity<Map<String, Object>> loginCallback(
+            @RequestBody(required = false) Map<String, Object> payload,
+            HttpServletRequest request,
+            HttpSession session) {
+
         Map<String, Object> response = new HashMap<>();
-        String email = payload.get("email") != null ? String.valueOf(payload.get("email")) : "";
-        String name = payload.get("name") != null ? String.valueOf(payload.get("name")) : "";
-        
-        email = email.trim();
-        
-        User user = null;
-        if (!email.isEmpty()) {
-            user = userService.getUserByEmail(email);
+        String clientIp = extractClientIp(request);
+
+        // 1. Disable SSO callback completely in AD-only environments (e.g. UAT)
+        if (!"sso".equalsIgnoreCase(authMode)) {
+            response.put("success", false);
+            response.put("message", "SSO login callback is disabled in this environment.");
+            return ResponseEntity.status(403).body(response);
         }
-        
+
+        // 2. Enforce same-origin Origin/Referer header
+        if (!isSameOriginRequest(request)) {
+            log.warn("Rejected cross-origin /api/login-callback from IP={}", clientIp);
+            response.put("success", false);
+            response.put("message", "Forbidden request origin.");
+            return ResponseEntity.status(403).body(response);
+        }
+
+        // 3. Enforce per-session CSRF token issued when /login was rendered
+        String expectedCsrf = session != null ? (String) session.getAttribute(LOGIN_CSRF_ATTR) : null;
+        String providedCsrf = request.getHeader("X-CSRF-Token");
+        if (expectedCsrf == null || providedCsrf == null || !constantTimeEquals(expectedCsrf, providedCsrf)) {
+            log.warn("Rejected /api/login-callback with missing/invalid CSRF token from IP={}", clientIp);
+            response.put("success", false);
+            response.put("message", "Invalid or missing CSRF token.");
+            return ResponseEntity.status(403).body(response);
+        }
+
+        // 4. MANDATORY server-side SSO verification against authServer/me (never trust client-supplied email!)
+        Map<String, Object> safePayload = payload != null ? payload : Map.of();
+        String verifiedEmail = verifySsoIdentityServerSide(request, safePayload);
+        if (verifiedEmail == null || verifiedEmail.isBlank()) {
+            log.warn("Rejected unverified /api/login-callback (PT-2026_002 protection) from IP={}", clientIp);
+            response.put("success", false);
+            response.put("message", "SSO session could not be verified with the authentication server.");
+            return ResponseEntity.status(401).body(response);
+        }
+
+        // If client also supplied an email, ensure it matches the server-verified identity
+        String assertedEmail = safePayload.get("email") != null ? String.valueOf(safePayload.get("email")).trim() : "";
+        if (!assertedEmail.isEmpty() && !assertedEmail.equalsIgnoreCase(verifiedEmail)) {
+            log.warn("SSO identity mismatch on /api/login-callback: asserted='{}' verified='{}' IP={}",
+                    assertedEmail, verifiedEmail, clientIp);
+            response.put("success", false);
+            response.put("message", "SSO identity mismatch.");
+            return ResponseEntity.status(401).body(response);
+        }
+
+        User user = userService.getUserByEmail(verifiedEmail);
         if (user == null) {
-            // Try deriving username (e.g. janudav from janudav@fintrex.lk)
-            String derivedUsername = email;
-            int at = email.indexOf('@');
+            String derivedUsername = verifiedEmail;
+            int at = verifiedEmail.indexOf('@');
             if (at > 0) {
-                derivedUsername = email.substring(0, at);
+                derivedUsername = verifiedEmail.substring(0, at);
             }
             derivedUsername = derivedUsername.toLowerCase().trim();
             if (!derivedUsername.isEmpty()) {
@@ -147,17 +227,143 @@ public class AuthController {
         }
 
         if (user != null) {
+            // Rotate JSESSIONID on authentication & consume one-time CSRF nonce
+            request.changeSessionId();
+            session.removeAttribute(LOGIN_CSRF_ATTR);
             session.removeAttribute("loggedOut");
             session.setAttribute("currentUser", user);
             session.setAttribute("permittedScreens", userService.getPermittedScreens(user.getUserTypeId()));
-            
+
             response.put("success", true);
             response.put("message", "SSO Login successful!");
             return ResponseEntity.ok(response);
         } else {
             response.put("success", false);
-            response.put("message", "User with email " + email + " is not authorized for this application.");
+            response.put("message", "User is not authorized for this application.");
             return ResponseEntity.status(401).body(response);
+        }
+    }
+
+    public static String generateCsrfToken() {
+        byte[] bytes = new byte[32];
+        SECURE_RANDOM.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    private static boolean constantTimeEquals(String a, String b) {
+        return MessageDigest.isEqual(
+                a.getBytes(StandardCharsets.UTF_8),
+                b.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private boolean isRateLimited(String key) {
+        AttemptWindow win = failedLoginAttempts.get(key);
+        if (win == null) return false;
+        if (System.currentTimeMillis() - win.windowStartMs() > RATE_LIMIT_WINDOW_MS) {
+            failedLoginAttempts.remove(key);
+            return false;
+        }
+        return win.count() >= MAX_LOGIN_ATTEMPTS;
+    }
+
+    private void recordFailedAttempt(String key) {
+        long now = System.currentTimeMillis();
+        failedLoginAttempts.compute(key, (k, existing) -> {
+            if (existing == null || (now - existing.windowStartMs()) > RATE_LIMIT_WINDOW_MS) {
+                return new AttemptWindow(1, now);
+            }
+            return new AttemptWindow(existing.count() + 1, existing.windowStartMs());
+        });
+    }
+
+    private String extractClientIp(HttpServletRequest req) {
+        String xff = req.getHeader("X-Forwarded-For");
+        if (xff != null && !xff.isBlank()) {
+            return xff.split(",")[0].trim();
+        }
+        return req.getRemoteAddr();
+    }
+
+    private boolean isSameOriginRequest(HttpServletRequest req) {
+        String origin = req.getHeader("Origin");
+        String referer = req.getHeader("Referer");
+        String candidate = (origin != null && !origin.isBlank()) ? origin : referer;
+        if (candidate == null || candidate.isBlank()) {
+            return false;
+        }
+        try {
+            URI uri = URI.create(candidate);
+            String host = uri.getHost();
+            return host != null && host.equalsIgnoreCase(req.getServerName());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private String extractToken(HttpServletRequest req, Map<String, Object> payload) {
+        String authHeader = req.getHeader("Authorization");
+        if (authHeader != null && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            String t = authHeader.substring(7).trim();
+            if (!t.isEmpty()) return t;
+        }
+        for (String key : new String[]{"token", "accessToken", "access_token", "jwt", "idToken", "id_token"}) {
+            Object v = payload.get(key);
+            if (v != null && !String.valueOf(v).isBlank()) {
+                return String.valueOf(v).trim();
+            }
+        }
+        return null;
+    }
+
+    private String extractForwardableSsoCookies(HttpServletRequest req) {
+        String rawCookie = req.getHeader("Cookie");
+        if (rawCookie == null || rawCookie.isBlank()) return null;
+        StringBuilder sb = new StringBuilder();
+        for (String part : rawCookie.split(";")) {
+            String trimmed = part.trim();
+            if (trimmed.isEmpty()) continue;
+            // Do not forward the portal's own JSESSIONID to the SSO auth server
+            if (trimmed.regionMatches(true, 0, "JSESSIONID=", 0, 11)) continue;
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(trimmed);
+        }
+        return sb.length() > 0 ? sb.toString() : null;
+    }
+
+    /**
+     * Verifies the caller's SSO session directly with authServer/me using either a Bearer token
+     * or forwarded parent-domain SSO cookies. Returns the server-verified email, or null if invalid.
+     */
+    private String verifySsoIdentityServerSide(HttpServletRequest req, Map<String, Object> payload) {
+        String token = extractToken(req, payload);
+        String ssoCookies = extractForwardableSsoCookies(req);
+        if (token == null && ssoCookies == null) {
+            return null;
+        }
+        try {
+            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+            HttpRequest.Builder rb = HttpRequest.newBuilder()
+                    .uri(URI.create(authServer + "/me"))
+                    .timeout(Duration.ofSeconds(5))
+                    .header("Accept", "application/json")
+                    .GET();
+            if (token != null) {
+                rb.header("Authorization", "Bearer " + token);
+            }
+            if (ssoCookies != null) {
+                rb.header("Cookie", ssoCookies);
+            }
+            HttpResponse<String> resp = client.send(rb.build(), HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() != 200 || resp.body() == null || resp.body().isBlank()) {
+                return null;
+            }
+            Map<String, Object> verified = OBJECT_MAPPER.readValue(
+                    resp.body(), new TypeReference<Map<String, Object>>() {});
+            Object emailObj = verified.get("email");
+            return emailObj != null ? String.valueOf(emailObj).trim() : null;
+        } catch (Exception e) {
+            log.warn("Server-side SSO verification against {}/me failed: {}", authServer, e.getMessage());
+            return null;
         }
     }
     
