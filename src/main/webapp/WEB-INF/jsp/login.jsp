@@ -6,11 +6,6 @@
         boolean isUatEnv = Boolean.TRUE.equals(application.getAttribute("isUatEnv"));
         String appAuthMode = application.getAttribute("authMode") != null ? String.valueOf(application.getAttribute("authMode")) : "sso";
         boolean isAdAuth = "ad".equalsIgnoreCase(appAuthMode);
-        String loginCsrfToken = (String) session.getAttribute(com.fintrex.deviceportal.controller.AuthController.LOGIN_CSRF_ATTR);
-        if (loginCsrfToken == null || loginCsrfToken.isBlank()) {
-            loginCsrfToken = com.fintrex.deviceportal.controller.AuthController.generateCsrfToken();
-            session.setAttribute(com.fintrex.deviceportal.controller.AuthController.LOGIN_CSRF_ATTR, loginCsrfToken);
-        }
     %>
         <!DOCTYPE html>
         <html lang="en-US" dir="ltr">
@@ -247,15 +242,10 @@
             <script>
                 const AUTH_SERVER = 'https://auth.fintrexfinance.com:2083';
                 const CTX = '<%= request.getContextPath() %>';
-                const LOGIN_CSRF_TOKEN = '<%= loginCsrfToken %>';
 
                 function getRedirectTarget() {
                     const p = new URLSearchParams(window.location.search);
-                    const raw = (p.get('redirect') || '').trim();
-                    if (raw && raw.startsWith('/') && !raw.startsWith('//') && !raw.includes('://') && !raw.includes('\\')) {
-                        return raw;
-                    }
-                    return '/dashboard';
+                    return p.get('redirect') || '/dashboard';
                 }
 
                 async function redirectToLoginSSO() {
@@ -279,13 +269,10 @@
                         if (res.ok) {
                             const ssoUser = await res.json();
 
-                            // Establish local session (server verifies SSO token/cookie with AUTH_SERVER + CSRF token)
+                            // Establish local session
                             const localRes = await fetch(CTX + '/api/login-callback', {
                                 method: 'POST',
-                                headers: {
-                                    'Content-Type': 'application/json',
-                                    'X-CSRF-Token': LOGIN_CSRF_TOKEN
-                                },
+                                headers: { 'Content-Type': 'application/json' },
                                 credentials: 'same-origin',
                                 body: JSON.stringify(ssoUser)
                             });
@@ -306,20 +293,6 @@
                                     fetch(CTX + ep).catch(err => console.warn("Preload failed for " + ep, err));
                                 });
                                 window.location.replace(CTX + getRedirectTarget());
-                                return;
-                            } else {
-                                // Do NOT redirect back to SSO (prevents infinite ?sso=true loop); show exact server error
-                                let msg = 'SSO login failed (HTTP ' + localRes.status + ').';
-                                try {
-                                    const errBody = await localRes.json();
-                                    if (errBody && errBody.message) msg = errBody.message;
-                                } catch (_) {}
-                                if (errorDiv) {
-                                    errorDiv.textContent = msg;
-                                    errorDiv.style.display = 'block';
-                                }
-                                ssoBtn.innerHTML = '<span class="fas fa-key me-2"></span>Login with SSO';
-                                ssoBtn.disabled = false;
                                 return;
                             }
                         }

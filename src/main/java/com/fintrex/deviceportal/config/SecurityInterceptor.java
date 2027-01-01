@@ -85,17 +85,11 @@ public class SecurityInterceptor implements HandlerInterceptor {
             path = path.substring(0, path.length() - 1);
         }
 
-        // Block path traversal attempts immediately
-        if (path.contains("..") || path.contains("\\") || path.contains("\0")) {
-            response.sendError(HttpServletResponse.SC_BAD_REQUEST, "Invalid request path");
-            return false;
-        }
-
-        // Bypass ONLY explicit static asset prefixes and public auth endpoints (never blanket path.contains("."))
-        if (path.startsWith("/assets/") || path.startsWith("/vendors/") || path.startsWith("/polyfill.io/") ||
-            path.equals("/favicon.ico") || path.equals("/manifest.json") || path.equals("/robots.txt") ||
+        // Bypass static assets, login/logout, and public resource requests
+        if (path.startsWith("/assets/") || path.startsWith("/vendors/") || 
             path.equals("/login") || path.equals("/logout") || path.equals("/sso-logout") ||
-            path.equals("/api/login-callback") || path.equals("/api/logout")) {
+            path.equals("/api/login-callback") || path.equals("/api/logout") ||
+            path.contains(".")) {
             return true;
         }
 

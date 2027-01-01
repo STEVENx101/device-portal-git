@@ -2,9 +2,6 @@ spring:
   application:
     name: deviceportal
 
-  config:
-    import: optional:file:${catalina.base:.}/conf/deviceportal-secrets.yml
-
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:@app.active.profile@}
     
@@ -21,16 +18,8 @@ spring:
 server:
   port: 3478
   forward-headers-strategy: framework
-  error:
-    include-stacktrace: never
-    include-message: never
-    include-exception: false
   servlet:
     context-path: /device-portal
-    session:
-      cookie:
-        http-only: true
-        same-site: lax
   tomcat:
     max-swallow-size: 200MB
     max-http-form-post-size: 200MB
@@ -54,7 +43,7 @@ api:
 app:
   env: PROD
   auth:
-    mode: ad
+    mode: sso
   ad:
     url: ${AD_URL:ldap://ad1.fintrex.lk:389}
     domain: ${AD_DOMAIN:fintrexfinance.com}
