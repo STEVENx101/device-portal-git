@@ -307,6 +307,20 @@
                                 });
                                 window.location.replace(CTX + getRedirectTarget());
                                 return;
+                            } else {
+                                // Do NOT redirect back to SSO (prevents infinite ?sso=true loop); show exact server error
+                                let msg = 'SSO login failed (HTTP ' + localRes.status + ').';
+                                try {
+                                    const errBody = await localRes.json();
+                                    if (errBody && errBody.message) msg = errBody.message;
+                                } catch (_) {}
+                                if (errorDiv) {
+                                    errorDiv.textContent = msg;
+                                    errorDiv.style.display = 'block';
+                                }
+                                ssoBtn.innerHTML = '<span class="fas fa-key me-2"></span>Login with SSO';
+                                ssoBtn.disabled = false;
+                                return;
                             }
                         }
                     } catch (err) {

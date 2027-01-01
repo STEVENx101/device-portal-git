@@ -293,8 +293,22 @@ public class AuthController {
         }
         try {
             URI uri = URI.create(candidate);
-            String host = uri.getHost();
-            return host != null && host.equalsIgnoreCase(req.getServerName());
+            String reqHost = uri.getHost();
+            if (reqHost == null || reqHost.isBlank()) return false;
+
+            if (reqHost.equalsIgnoreCase(req.getServerName())) return true;
+
+            String xfh = req.getHeader("X-Forwarded-Host");
+            if (xfh != null && !xfh.isBlank()) {
+                String forwardedHost = xfh.split(",")[0].trim().replaceFirst(":\\d+$", "");
+                if (reqHost.equalsIgnoreCase(forwardedHost)) return true;
+            }
+            String hostHeader = req.getHeader("Host");
+            if (hostHeader != null && !hostHeader.isBlank()) {
+                String h = hostHeader.trim().replaceFirst(":\\d+$", "");
+                if (reqHost.equalsIgnoreCase(h)) return true;
+            }
+            return false;
         } catch (Exception e) {
             return false;
         }
@@ -355,11 +369,18 @@ public class AuthController {
             }
             HttpResponse<String> resp = client.send(rb.build(), HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() != 200 || resp.body() == null || resp.body().isBlank()) {
+                log.warn("SSO verification {}/me returned HTTP {}", authServer, resp.statusCode());
                 return null;
             }
             Map<String, Object> verified = OBJECT_MAPPER.readValue(
                     resp.body(), new TypeReference<Map<String, Object>>() {});
             Object emailObj = verified.get("email");
+            if (emailObj == null && verified.get("user") instanceof Map<?, ?> u) {
+                emailObj = u.get("email");
+            }
+            if (emailObj == null && verified.get("data") instanceof Map<?, ?> d) {
+                emailObj = d.get("email");
+            }
             return emailObj != null ? String.valueOf(emailObj).trim() : null;
         } catch (Exception e) {
             log.warn("Server-side SSO verification against {}/me failed: {}", authServer, e.getMessage());
