@@ -54,7 +54,7 @@ api:
 app:
   env: PROD
   auth:
-    mode: sso
+    mode: ad
   ad:
     url: ${AD_URL:ldap://ad1.fintrex.lk:389}
     domain: ${AD_DOMAIN:fintrexfinance.com}
