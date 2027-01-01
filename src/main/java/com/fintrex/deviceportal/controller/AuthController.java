@@ -33,6 +33,8 @@ import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.spec.RSAPublicKeySpec;
+import java.security.spec.X509EncodedKeySpec;
+import java.io.InputStream;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.HashMap;
@@ -56,6 +58,8 @@ public class AuthController {
     private final ConcurrentHashMap<String, AttemptWindow> failedLoginAttempts = new ConcurrentHashMap<>();
 
     private final Object jwksLock = new Object();
+    private volatile PublicKey bundledPublicKey;
+    private volatile boolean bundledKeyLoaded = false;
     private volatile Map<String, PublicKey> jwksCache = Map.of();
     private volatile long jwksCachedAt = 0L;
 
@@ -321,14 +325,41 @@ public class AuthController {
     }
 
     private PublicKey resolveJwksKey(String kid) {
+        // 1. Prefer bundled local RSA public key (zero outbound HTTP / zero Cloudflare dependency)
+        PublicKey local = getBundledPublicKey();
+        if (local != null) {
+            return local;
+        }
+        // 2. Fallback to remote JWKS endpoint
         Map<String, PublicKey> keys = getJwksKeys(false);
         PublicKey key = pickKey(keys, kid);
         if (key == null) {
-            // Key rotation or first-time fetch failure -> force refresh once
             keys = getJwksKeys(true);
             key = pickKey(keys, kid);
         }
         return key;
+    }
+
+    private PublicKey getBundledPublicKey() {
+        if (bundledKeyLoaded) return bundledPublicKey;
+        synchronized (jwksLock) {
+            if (bundledKeyLoaded) return bundledPublicKey;
+            try (InputStream is = getClass().getClassLoader().getResourceAsStream("certs/sso-public.pem")) {
+                if (is != null) {
+                    String pem = new String(is.readAllBytes(), StandardCharsets.UTF_8)
+                            .replace("-----BEGIN PUBLIC KEY-----", "")
+                            .replace("-----END PUBLIC KEY-----", "")
+                            .replaceAll("\\s+", "");
+                    byte[] der = Base64.getDecoder().decode(pem);
+                    bundledPublicKey = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(der));
+                    log.info("Loaded bundled SSO RSA public key from classpath:certs/sso-public.pem");
+                }
+            } catch (Exception e) {
+                log.warn("Unable to load classpath:certs/sso-public.pem: {}", e.getMessage());
+            }
+            bundledKeyLoaded = true;
+            return bundledPublicKey;
+        }
     }
 
     private PublicKey pickKey(Map<String, PublicKey> keys, String kid) {
